@@ -1,0 +1,59 @@
+const visibleDialogs = '[role="dialog"]:visible, [role="alertdialog"]:visible, dialog[open]:visible';
+
+// Classify and activate the same element in one pass. A re-render must not
+// retarget an earlier Close decision to the next dialog in a stack.
+function inspectDialogs(dialogs) {
+  if (!dialogs.length) return null;
+  const dialog = dialogs.at(-1);
+  const labelledBy = dialog.getAttribute('aria-labelledby')?.split(/\s+/)
+    .map(id => document.getElementById(id)?.innerText).join(' ');
+  const heading = dialog.querySelector('h1,h2,h3,[role="heading"]')?.innerText;
+  const title = (heading || labelledBy || dialog.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim();
+  const blocked = { title: title.slice(0, 80) };
+  if (location.origin !== 'https://discord.com' || dialogs.length !== 1 ||
+      dialog.matches('[role="alertdialog"]') || dialog.querySelector('input,textarea,select,iframe,[contenteditable="true"]')) return blocked;
+
+  const buttons = [...dialog.querySelectorAll('button,[role="button"]')]
+    .filter(el => el.checkVisibility({ visibilityProperty: true }) && !el.matches(':disabled,[aria-disabled="true"]'));
+  const label = el => (el.getAttribute('aria-label') || el.innerText || el.title).trim();
+  const offer = /\b(?:try|get|unlock|discover|claim|upgrade to|subscribe to) (?:discord )?nitro\b|\bnitro\b.*\b(?:free|trial|offer|perks)\b/i;
+  const decision = /\b(?:confirm|checkout|purchase|payment|billing|receipt|renew|cancel|verify|verification|delete|password|sign in)\b/i;
+  const controls = buttons.map(label).join(' ');
+  if (decision.test(`${title} ${controls}`) ||
+      !(offer.test(title) || buttons.some(el => offer.test(label(el))) ||
+        (/\bnitro\b/i.test(dialog.innerText) && /\b(?:try for free|start free trial)\b/i.test(controls)))) return blocked;
+
+  const close = buttons.find(el => /^(?:close|dismiss|no thanks|not now|maybe later)$/i.test(label(el)) &&
+    !el.closest('a,form,[role="article"]'));
+  if (!close) return blocked;
+  close.click();
+  return { dismissed: true };
+}
+
+export async function withDialogs(page, action) {
+  const dialogs = page.locator(visibleDialogs);
+  const first = dialogs.first();
+  const inspect = () => dialogs.evaluateAll(inspectDialogs);
+  const state = await inspect();
+  if (state?.dismissed) await first.waitFor({ state: 'hidden' });
+  else if (state) throw blocker(state.title);
+
+  // Playwright rechecks the overlay before clicks, including one that was
+  // intercepted after the action started. Never replay a whole tool call.
+  await page.addLocatorHandler(first, inspect);
+  try {
+    return await action();
+  } catch (error) {
+    if (error.name === 'TimeoutError' && !page.isClosed()) {
+      const current = await inspect();
+      if (current && !current.dismissed) throw blocker(current.title);
+    }
+    throw error;
+  } finally {
+    if (!page.isClosed()) await page.removeLocatorHandler(first);
+  }
+}
+
+function blocker(title) {
+  return Error(`Discord is showing ${title ? `“${title}”` : 'an unidentified dialog'}. Review it in the dedicated window, then retry.`);
+}
