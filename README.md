@@ -48,4 +48,12 @@ For “What's new in RimWorld?”, the agent might find the RimWorld server, che
 
 This version is server-only. No tool searches multiple servers, includes DMs, or collects messages in the background. DM access would require a separate, explicit action.
 
+## Image and GIF previews
+
+`read_channel`, `scroll_channel` and `open_result` automatically send visible Discord-hosted images to your MCP client and potentially its model provider. The server captures previews in memory, without saving files or fetching posted links. Clients can retain images: OMP saves temporary PNGs. Search results carry labels only; open a hit to see its images.
+
+The first content block is still JSON. For example, `"previews":[{"position":1,"block_index":1,"frame_count":1,"kind":"image"}]` means the post's first media tile is in `content[1]`. A `gif_samples` strip shows up to three moments from left to right, not a complete loop. A `gif_still` shows one observed frame.
+
+Each response includes at most three previews and 2 MiB of base64 image data. The opened hit comes first, then newer posts before older ones. An omitted preview has a reason: `hidden` (covered or concealed), `outside_view` (including partially visible), `unavailable` (not loaded or changed), or `budget`. Scroll to bring an attachment fully into view. The MCP doesn't reveal spoilers or start playback.
+
 Run `npm test` for local checks with a temporary browser and no Discord login.

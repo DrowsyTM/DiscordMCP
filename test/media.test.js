@@ -1,0 +1,359 @@
+import assert from 'node:assert/strict';
+import { createServer as createHttpServer } from 'node:http';
+import { once } from 'node:events';
+import { after, before, test } from 'node:test';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import { chromium } from 'playwright-core';
+import sharp from 'sharp';
+import { createServer } from '../src/tools.js';
+
+const client = new Client({ name: 'media-test', version: '1' });
+const channel = { server_id: '111', channel_id: '222' };
+const url = 'https://discord.com/channels/111/222';
+const host = 'https://media.discordapp.net';
+const attachments = `${host}/attachments/222`;
+const scroll = () => client.callTool({ name: 'scroll_channel', arguments: { ...channel, direction: 'newer' } });
+let browser;
+let page;
+const requests = [];
+
+// VP8/WebM served at a GIF player's .mp4 URL. Like the animated GIF below,
+// this is twelve 16x16 gray frames at 10 fps, increasing by 20 each frame.
+const movie = Buffer.from('GkXfo59ChoEBQveBAULygQRC84EIQoKEd2VibUKHgQJChYECGFOAZwH/////////EU2bdKtNu4tTq4QVSalmU6yBoU27i1OrhBZUrmtTrIHLTbuMU6uEElTDZ1OsggEY7AEAAAAAAABoAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAVSalmpSrXsYMPQkBNgIxMYXZmNjEuNy4xMDBXQYxMYXZmNjEuNy4xMDAWVK5ryK4BAAAAAAAAP9eBAXPFiJTbJV7JWcWunIEAIrWcg3VuZIiBAIaFVl9WUDiDgQEj44OEBfXhAOCQsIEQuoEQmoECVbCEVbmBARJUw2fXc3OfY8CAZ8iZRaOHRU5DT0RFUkSHjExhdmY2MS43LjEwMHNzsmPAi2PFiJTbJV7JWcWuZ8ihRaOHRU5DT0RFUkSHlExhdmM2MS4xOS4xMDEgbGlidnB4H0O2dUEs54EAo6OBAACAEAIAnQEqEAAQAABHCIWFiIWEiAICAAwNYAD+/6tQgKOYgQBkALEBAAUQrAAYADAoL/QAIAD+2xAAo5iBAMgAsQEABRCsABgAMCgv9AAgAP7bEACjmIEBLACxAQAFEKwAGAAwKC/0ACAA/t0QAKOYgQGQALEBAAUQrAAYADAoL/QAIAD+2xAAo5iBAfQAsQEABRCsABgAMCgv9AAgAP7bEACjmIECWACxAQAFEKwAGAAwKC/0ACAA/tsQAKOYgQK8ALEBAAUQEBRgAMCgv9AAEAD+8WkAo5iBAyAAsQEABRCsABgAMCgv9AAgAP7bEACjmIEDhACxAQAFEKwAGAAwKC/0ACAA/t0QAKOYgQPoALEBAAUQrAAYADAoL/QAIAD+2xAAH0O2dZ7nggRMo5iBAAAAsQEABRCsABgAMCgv9AAgAP7bEAA=', 'base64');
+
+before(async () => {
+  browser = await chromium.launch(process.env.DISCORD_MCP_BROWSER_PATH
+    ? { executablePath: process.env.DISCORD_MCP_BROWSER_PATH }
+    : { channel: process.platform === 'win32' ? 'msedge' : 'chrome' });
+  page = await browser.newPage({ viewport: { width: 1600, height: 720 } });
+  page.setDefaultTimeout(2500);
+  const frames = Buffer.concat(Array.from({ length: 12 }, (_, i) => Buffer.alloc(16 * 16 * 3, 20 * i)));
+  const gif = await sharp(frames, { raw: { width: 16, height: 192, pageHeight: 16, channels: 3 } })
+    .gif({ delay: 100, loop: 0 }).toBuffer();
+  const png = {};
+  for (const color of ['red', 'blue', 'lime']) {
+    png[`${color}.png`] = await sharp({ create: { width: 16, height: 16, channels: 3, background: color } }).png().toBuffer();
+  }
+  await page.route('**/*', route => {
+    const target = route.request().url();
+    requests.push(target);
+    if (target === url) return route.fulfill({ contentType: 'text/html', body: '<!doctype html>' });
+    const name = new URL(target).pathname.split('/').at(-1);
+    if (name === 'tenor.mp4') return route.fulfill({ contentType: 'video/webm', body: movie });
+    if (name === 'motion.gif') return route.fulfill({ contentType: 'image/gif', body: gif });
+    if (png[name]) return route.fulfill({ contentType: 'image/png', body: png[name] });
+    return route.abort();
+  });
+  await page.goto(url);
+  const [local, remote] = InMemoryTransport.createLinkedPair();
+  await createServer(() => page).connect(remote);
+  await client.connect(local);
+});
+
+after(async () => {
+  await client.close();
+  await browser?.close();
+});
+
+function row(id, tiles, text = '') {
+  return `<li id="chat-messages-222-${id}"><div role="article">
+    <span id="message-username-${id}">Alice</span><div id="message-content-${id}">${text}</div>
+    <div id="message-accessories-${id}">${tiles}</div></div></li>`;
+}
+
+function tile(id, name, extra = '') {
+  return `<div class="imageWrapper_test"><img alt="${name}" src="${attachments}/${id}/${name}?sig=private">${extra}</div>`;
+}
+
+async function show(rows, sidebar = '') {
+  await page.setContent(`<style>
+    main { background: magenta } [role=group] { height: 480px; overflow: auto }
+    ol { padding: 0; margin: 0 } li { list-style: none }
+    .imageWrapper_test { position: relative; display: inline-block; vertical-align: top }
+    img, video { display: block; width: 48px; height: 48px }
+  </style><div data-list-item-id="guildsnav___111" aria-selected="true"></div>
+  <nav><a aria-current="page" href="/channels/111/222">chat</a></nav>${sidebar}
+  <main><div role="group"><ol data-list-id="chat-messages">${rows}</ol></div></main>`);
+  await page.locator('main [role=group]').evaluate(el => { el.scrollTop = el.scrollHeight; });
+  requests.length = 0;
+}
+
+async function read(count) {
+  const { content, isError } = await scroll();
+  assert.equal(isError, undefined, content[0].text);
+  assert.equal(content.length, count + 1);
+  assert.equal(content[0].type, 'text');
+  assert.doesNotMatch(content[0].text, /sig=private|media\.discordapp\.net/);
+  const { messages } = JSON.parse(content[0].text);
+  const images = new Map();
+  for (const { previews = [] } of messages) {
+    for (const { block_index } of previews) {
+      if (block_index === undefined) continue;
+      const block = content[block_index];
+      assert.equal(block.type, 'image');
+      assert.ok(!content[0].text.includes(block.data));
+      const image = sharp(Buffer.from(block.data, 'base64'));
+      assert.equal(block.mimeType, `image/${(await image.metadata()).format}`);
+      images.set(block_index, await image.removeAlpha().raw().toBuffer({ resolveWithObject: true }));
+    }
+  }
+  assert.equal(images.size, count);
+  assert.ok(content.slice(1).reduce((total, block) => total + block.data.length, 0) <= 2 * 1024 * 1024);
+  return { messages, images };
+}
+
+const still = (position, block_index) => ({ position, block_index, kind: 'image', frame_count: 1 });
+
+test('only timeline uploads contribute pixels; labels and posted links survive', async () => {
+  const excluded = tile(9, 'lime.png');
+  const link = 'https://example.org/post';
+  await show(row(10, `<div class="repliedMessage_test">${excluded}</div>
+    <div class="embedFull_test">${excluded}</div>
+    ${excluded.replace('media.discordapp.net', 'media.discordapp.net.example.org')}
+    <img class="avatar_test" src="${host}/avatars/1/lime.png">`,
+    `<a href="${link}">${link}</a><img class="emoji" src="${host}/emojis/lime.png" alt=":wave:">`) +
+    row(11, tile(1, 'red.png', `<img style="position:absolute;inset:0" src="${attachments}/1/red.png?sig=private" alt="copy">`)),
+  `<section aria-label="Search Results"><div id="message-accessories-11">${excluded}</div></section>`);
+  const { messages, images } = await read(1);
+  assert.deepEqual(messages.map(m => m.id), ['10', '11']);
+  assert.equal(messages[0].content.trim(), link);
+  assert.ok(messages[0].media.includes(':wave:'));
+  assert.equal(messages[1].content, '');
+  assert.equal(messages[1].author, 'Alice');
+  assert.ok(messages[1].media.includes('red.png'));
+  assert.deepEqual(messages[1].previews, [still(1, 1)]);
+  assert.deepEqual(images.get(1).data, Buffer.alloc(48 * 48 * 3, Buffer.from([255, 0, 0])));
+  assert.deepEqual(requests, []);
+  assert.equal(page.url(), url);
+});
+
+test('transparent original link permits the image but not an overlapping panel', async () => {
+  const anchor = '<a class="originalLink_test" style="position:absolute;inset:0;z-index:1"></a>';
+  await show(row(10, tile(1, 'blue.png', anchor)));
+  assert.deepEqual((await read(1)).messages[0].previews, [still(1, 1)]);
+  await show(row(10, tile(1, 'blue.png', anchor + '<div style="position:absolute;top:0;left:0;width:10px;height:10px;background:black;z-index:2"></div>')));
+  assert.equal((await read(0)).messages[0].previews[0].omitted, 'hidden');
+  const corner = '<div style="height:0;width:0"><div style="position:absolute;inset:0 auto auto 0;width:8px;height:8px;background:black;z-index:2"></div></div>';
+  await show(row(10, tile(1, 'blue.png', anchor + corner)));
+  assert.equal((await read(0)).messages[0].previews[0].omitted, 'hidden');
+});
+
+test('a hidden first copy cannot displace the visible attachment', async () => {
+  await show(row(10, tile(1, 'blue.png').replace('<img', `<img hidden src="${attachments}/1/lime.png"><img`)));
+  const { images } = await read(1);
+  assert.deepEqual([...images.get(1).data.subarray(0, 3)], [0, 0, 255]);
+});
+
+test('unloaded tiles retain their gallery positions and can settle in place', async () => {
+  const pending = '<div class="imageWrapper_test"><img class="imagePlaceholder_test"></div>';
+  await show(row(10, pending + tile(2, 'blue.png')));
+  assert.deepEqual((await read(1)).messages[0].previews, [
+    { position: 1, omitted: 'unavailable' }, still(2, 1)
+  ]);
+  await show(row(10, pending));
+  await page.evaluate(src => {
+    setTimeout(() => {
+      const img = new Image();
+      img.src = src;
+      document.querySelector('.imagePlaceholder_test').replaceWith(img);
+    }, 60);
+  }, `${attachments}/1/red.png`);
+  const { images } = await read(1);
+  assert.deepEqual([...images.get(1).data.subarray(0, 3)], [255, 0, 0]);
+});
+
+test('an edit during settling cannot replace pixels or renumber the surviving image', async () => {
+  const placeholder = '<span class="imagePlaceholder_test" style="display:block;height:1px"></span>';
+  await show(row(10, tile(1, 'blue.png', placeholder) + tile(2, 'red.png') + tile(3, 'lime.png')));
+  await page.evaluate(src => {
+    // Edit only once settling has observed the original gallery, regardless
+    // of how long MCP dispatch and browser startup take.
+    const marker = document.querySelector('.imagePlaceholder_test');
+    marker.checkVisibility = function (options) {
+      delete this.checkVisibility;
+      const visible = this.checkVisibility(options);
+      queueMicrotask(() => {
+        const [first, second] = document.querySelectorAll('img');
+        first.parentElement.remove();
+        second.src = src;
+      });
+      return visible;
+    };
+  }, `${attachments}/4/blue.png`);
+  const { messages, images } = await read(1);
+  assert.deepEqual(messages[0].previews, [
+    { position: 1, omitted: 'unavailable' }, { position: 2, omitted: 'unavailable' }, still(3, 1)
+  ]);
+  assert.deepEqual([...images.get(1).data.subarray(0, 3)], [0, 255, 0]);
+});
+
+test('an incomplete replacement with intrinsic dimensions is unavailable', async () => {
+  const image = await sharp({ create: { width: 400, height: 300, channels: 3, background: 'blue' } })
+    .jpeg({ progressive: true }).toBuffer();
+  const server = createHttpServer((request, response) => {
+    response.writeHead(200, { 'Content-Type': 'image/jpeg', 'Content-Length': image.length });
+    response.write(image.subarray(0, -10));
+  });
+  await page.context().grantPermissions(['local-network-access'], { origin: 'https://discord.com' });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const local = `http://127.0.0.1:${server.address().port}/slow.jpg`;
+  const pending = `${attachments}/1/loading.jpg`;
+  await page.route(pending, route => route.fulfill({ status: 302, headers: { location: local } }), { times: 1 });
+  await page.route(local, route => route.continue(), { times: 1 });
+  try {
+    await show(row(10, tile(1, 'blue.png') + tile(2, 'red.png')));
+    await page.locator('img').first().evaluate((el, src) => { el.src = src; }, pending);
+    await page.waitForFunction(() => {
+      const img = document.querySelector('img');
+      return !img.complete && img.naturalWidth > 0;
+    });
+    const { messages } = await read(1);
+    assert.deepEqual(messages[0].previews, [{ position: 1, omitted: 'unavailable' }, still(2, 1)]);
+  } finally {
+    server.closeAllConnections();
+    server.close();
+    await page.context().clearPermissions();
+  }
+});
+
+test('a canvas layer must have no painted pixels over the preview', async () => {
+  const anchor = '<a class="originalLink_test" style="position:absolute;inset:0;z-index:1"></a>';
+  const canvas = '<canvas class="canvas_test" width="48" height="48" style="position:absolute;inset:0;pointer-events:none;z-index:2"></canvas>';
+  await show(row(10, tile(1, 'blue.png', anchor + canvas)));
+  await read(1);
+  await page.locator('canvas').evaluate(el => el.getContext('2d').fillRect(4, 4, 5, 5));
+  assert.equal((await read(0)).messages[0].previews[0].omitted, 'hidden');
+});
+
+test('a crowded gallery spends the cap newest first, in attachment order', async () => {
+  await show(row(10, tile(1, 'red.png')) + row(11, tile(2, 'lime.png')) +
+    row(12, tile(3, 'red.png') + tile(4, 'blue.png') + tile(5, 'lime.png')));
+  const { messages, images } = await read(3);
+  for (const earlier of messages.slice(0, 2)) assert.deepEqual(earlier.previews, [{ position: 1, omitted: 'budget' }]);
+  assert.deepEqual(messages[2].previews, [still(1, 1), still(2, 2), still(3, 3)]);
+  assert.deepEqual([...images.values()].map(({ data }) => [...data.subarray(0, 3)]), [[255, 0, 0], [0, 0, 255], [0, 255, 0]]);
+});
+
+test('oversized visible images are reduced without changing aspect ratio', async () => {
+  await show(row(10, tile(1, 'blue.png').replace('<img', '<img style="width:1440px;height:180px"')));
+  const { images } = await read(1);
+  const { width, height } = images.get(1).info;
+  assert.equal(width, 1280);
+  assert.equal(height, 160);
+});
+
+test('clipped, concealed, covered and broken attachments omit pixels without scrolling', async () => {
+  await show(row(10, tile(1, 'red.png') + '<div style="height:325px"></div>') +
+    row(11, `<div class="spoilerHidden_test">${tile(2, 'blue.png')}</div>` +
+      tile(3, 'lime.png', '<div style="position:absolute;inset:0;background:black"></div>') + tile(4, 'broken.png')));
+  const top = () => page.locator('main [role=group]').evaluate(el => el.scrollTop);
+  const before = await top();
+  const { messages } = await read(0);
+  assert.deepEqual(messages[0].previews, [{ position: 1, omitted: 'outside_view' }]);
+  const [spoiler, covered, broken] = messages[1].previews;
+  assert.deepEqual(spoiler, { position: 1, omitted: 'hidden' });
+  assert.ok(['hidden', 'unavailable'].includes(covered.omitted));
+  assert.deepEqual(broken, { position: 3, omitted: 'unavailable' });
+  assert.equal(await top(), before);
+});
+
+// Change the real page immediately after Chromium returns pixels, before the
+// reader can accept them. No timer races with screenshot or sampling latency.
+function duringCapture(t, mutate) {
+  const capture = page.screenshot.bind(page);
+  t.mock.method(page, 'screenshot', async options => {
+    const bytes = await capture(options);
+    await page.evaluate(mutate);
+    return bytes;
+  }, { times: 1 });
+}
+
+test('a row moving during capture invalidates the frame', async t => {
+  await show(row(10, tile(1, 'motion.gif')));
+  duringCapture(t, () => { document.querySelector('li').style.transform = 'translateX(80px)'; });
+  const { messages } = await read(0);
+  assert.deepEqual(messages[0].previews, [{ position: 1, omitted: 'unavailable' }]);
+});
+
+test('switching channels mid-capture aborts the entire response', async t => {
+  await show(row(10, tile(1, 'blue.png')));
+  duringCapture(t, () => { document.querySelector('nav a').href = '/channels/111/333'; });
+  const result = await scroll();
+  assert.equal(result.isError, true);
+  assert.deepEqual(result.content.map(block => block.type), ['text']);
+  assert.doesNotMatch(result.content[0].text, /sig=private/);
+});
+
+const video = '<video muted loop preload="auto" src="https://media.discordapp.net/external/123/tenor.mp4"></video>';
+const player = `<div class="imageWrapper_test">${video}<span class="gifTag_test"></span></div>`;
+
+test('playing image and video GIFs produce chronological strips without player interaction', async t => {
+  const capture = page.screenshot.bind(page);
+  const samples = [[], []];
+  let count = 0;
+  t.mock.method(page, 'screenshot', async options => {
+    const frame = await capture(options);
+    samples[count++ % 2].push(frame);
+    return frame;
+  });
+  await show(row(10, tile(1, 'motion.gif') + player));
+  await page.locator('video').evaluate(async el => {
+    await el.play();
+    el.onpause = el.onseeking = () => { el.dataset.touched = 'yes'; };
+  });
+  const { messages, images } = await read(2);
+  for (const position of [1, 2]) {
+    assert.deepEqual(messages[0].previews[position - 1], { position, block_index: position, kind: 'gif_samples', frame_count: 3 });
+    const { data, info } = images.get(position);
+    assert.equal(info.width, 3 * info.height);
+    const originals = await Promise.all(samples[position - 1].map(frame => sharp(frame).removeAlpha().raw().toBuffer()));
+    for (let y = 0; y < info.height; y++) {
+      const stride = 3 * info.height;
+      const expected = Buffer.concat(originals.map(frame => frame.subarray(y * stride, (y + 1) * stride)));
+      assert.deepEqual(data.subarray(y * stride * 3, (y + 1) * stride * 3), expected);
+    }
+  }
+  assert.equal(await page.locator('video').evaluate(el => !el.paused && !el.dataset.touched), true);
+});
+
+test('a GIF starting during the placeholder fade is sampled as motion', async () => {
+  await show(row(10, player.replace('</div>', '<span class="imagePlaceholder_test" style="display:block;height:1px"></span></div>')));
+  await page.evaluate(() => {
+    setTimeout(async () => {
+      await document.querySelector('video').play();
+      document.querySelector('.imagePlaceholder_test').remove();
+    }, 80);
+  });
+  assert.equal((await read(1)).messages[0].previews[0].kind, 'gif_samples');
+});
+
+test('a later capture deadline keeps the last validated GIF still', async t => {
+  await show(row(10, tile(1, 'motion.gif')));
+  const capture = page.screenshot.bind(page);
+  let count = 0;
+  t.mock.method(page, 'screenshot', async options => {
+    if (++count > 1) throw Object.assign(new Error('capture deadline'), { name: 'TimeoutError' });
+    return capture(options);
+  });
+  const { messages } = await read(1);
+  assert.equal(count, 2);
+  assert.deepEqual(messages[0].previews, [{ position: 1, block_index: 1, frame_count: 1, kind: 'gif_still' }]);
+});
+
+test('paused players and unchanged GIFs are labeled stills; ordinary video is excluded', async () => {
+  await show(row(10, player + tile(1, 'red.png', '<span class="gifTag_test"></span>') +
+    `<div class="imageWrapper_test">${video.replace('/external/123/', '/attachments/222/2/')}</div>`));
+  await page.waitForFunction(() => [...document.querySelectorAll('video')].every(el => el.readyState >= 2));
+  await page.evaluate(() => { for (const el of document.querySelectorAll('video')) el.onplay = () => { el.dataset.touched = 'yes'; }; });
+  const { messages } = await read(2);
+  assert.deepEqual(messages[0].previews, [1, 2].map(position => ({ position, block_index: position, kind: 'gif_still', frame_count: 1 })));
+  assert.ok(await page.evaluate(() => [...document.querySelectorAll('video')].every(el => el.paused && !el.dataset.touched)));
+});
+
+test('text-only posts retain a single JSON block', async () => {
+  await show(row(10, '', 'hello'));
+  const { messages } = await read(0);
+  assert.equal(messages[0].content, 'hello');
+});

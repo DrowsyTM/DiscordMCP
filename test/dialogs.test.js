@@ -5,6 +5,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { createServer } from '../src/tools.js';
 import { openResult } from '../src/messages.js';
+import sharp from 'sharp';
 
 const serverId = '100000000000000001';
 const channelId = '200000000000000002';
@@ -114,4 +115,44 @@ test('opening an image result activates the result, not the media preview', asyn
   const result = await openResult(page, { server_id: serverId, message_id: '999', radius: 0 }, new AbortController().signal);
   assert.equal(result.messages[0].content, 'Matched');
   assert.notEqual(await page.title(), 'viewer');
+});
+
+test('search stays text-only; opening a hit gives its gallery priority over newer posts', async () => {
+  const pixel = await sharp({ create: { width: 32, height: 32, channels: 3, background: 'blue' } }).png().toBuffer();
+  await page.route('https://media.discordapp.net/**', route => route.fulfill({ contentType: 'image/png', body: pixel }));
+  const gallery = id => `<div id="message-accessories-${id}">${[1, 2].map(n =>
+    `<span class="imageWrapper_test"><img alt="photo" src="https://media.discordapp.net/attachments/${channelId}/${id}${n}/pic.png"></span>`
+  ).join('')}</div>`;
+  await page.setContent(sidebar.replace('<a href', '<a aria-current="page" href') + `
+    <div role="combobox" aria-label="Search Server" aria-controls="menu" contenteditable="true"></div>
+    <div id="menu"><div role="option" onclick="document.querySelector('section').hidden=false">Search for photo</div></div>
+    <section aria-label="Search Results" hidden><header>1 result</header>
+      <ul id="search-results" role="group"><li role="listitem"><div role="button">
+        <div role="article" id="search-result-991">${gallery(991)}</div>
+      </div></li></ul>
+    </section>
+    <main><div role="group"><ol data-list-id="chat-messages">
+      ${[991, 992, 993].map(id => `<li id="chat-messages-${channelId}-${id}"><div role="article">${gallery(id)}</div></li>`).join('')}
+      <script>
+        const hit = document.querySelector('#chat-messages-${channelId}-991');
+        document.querySelector('section [role=button]').onclick = () => {
+          const flash = document.createElement('span');
+          flash.className = 'flashOverlay_test';
+          flash.style.cssText = 'position:absolute;inset:0;background:black';
+          hit.style.position = 'relative';
+          setTimeout(() => hit.after(flash), 40);
+          setTimeout(() => flash.remove(), 160);
+        };
+      </script>
+    </ol></div></main>`);
+  const search = await client.callTool({ name: 'search_server', arguments: { server_id: serverId, query: 'photo' } });
+  assert.deepEqual(search.content.map(block => block.type), ['text']);
+  assert.deepEqual(JSON.parse(search.content[0].text).messages[0].media, ['photo', 'photo']);
+  const opened = await client.callTool({ name: 'open_result', arguments: { server_id: serverId, message_id: '991' } });
+  assert.deepEqual(opened.content.map(block => block.type), ['text', 'image', 'image', 'image']);
+  const [hit, middle, newest] = JSON.parse(opened.content[0].text).messages;
+  assert.deepEqual(hit.previews.map(p => [p.position, p.block_index]), [[1, 1], [2, 2]]);
+  assert.equal(middle.previews[0].omitted, 'budget');
+  assert.equal(newest.previews[0].block_index, 3);
+  assert.equal(newest.previews[1].omitted, 'budget');
 });

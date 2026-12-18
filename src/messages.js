@@ -1,4 +1,5 @@
 import { selectChannel, selectServer } from './navigation.js';
+import { readConversation } from './media.js';
 
 const timeline = 'main [data-list-id="chat-messages"]';
 const results = 'section[aria-label="Search Results"]';
@@ -6,7 +7,7 @@ const searchBox = '[role="combobox"][contenteditable="true"][aria-label^="Search
 
 // Runs in the page. A search result and a timeline row can share element IDs.
 // Resolve everything within the relevant list, including grouped author labels.
-export function readMessages(root, { channelId, around, radius, search = false }) {
+export function readMessages(root, { channelId, around, radius, search = false, mediaState }) {
   const selector = search ? '[role="article"][id^="search-result-"]' : 'li[id^="chat-messages-"]';
   let rows = [...root.querySelectorAll(selector)];
   if (!search) {
@@ -26,6 +27,14 @@ export function readMessages(root, { channelId, around, radius, search = false }
     }
   }
   if (!rows.length) throw Error('No message rows are visible. Check the Discord window.');
+  if (mediaState) {
+    const ordered = rows.toReversed();
+    if (around) ordered.unshift(...ordered.splice(ordered.findIndex(row => row.id.endsWith(`-${around}`)), 1));
+    for (const row of ordered) {
+      const id = row.id.split('-').at(-1);
+      mediaState.discover(row, id, row.querySelector(`#message-accessories-${id}`));
+    }
+  }
   return rows.map(row => {
     const id = row.id.split('-').at(-1);
     const article = search ? row : row.querySelector('[role="article"]');
@@ -69,9 +78,9 @@ async function conversation(page, serverId, channelId, options = {}) {
   const list = page.locator(timeline);
   const row = options.around ? `#chat-messages-${channelId}-${options.around}` : `li[id^="chat-messages-${channelId}-"]`;
   await list.locator(row).first().waitFor({ state: 'attached' });
-  const messages = await list.evaluate(readMessages, { channelId, ...options });
+  const { messages, images } = await readConversation(page, list, channelId, options, readMessages);
   if (await activeChannel(page, serverId) !== channelId) throw Error('Discord changed channels while reading.');
-  return { server_id: serverId, channel_id: channelId, messages };
+  return { server_id: serverId, channel_id: channelId, messages, images };
 }
 
 export async function readChannel(page, { server_id, channel_id }, signal) {

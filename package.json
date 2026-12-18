@@ -3,7 +3,9 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "engines": { "node": ">=22.14" },
+  "engines": {
+    "node": ">=22.14"
+  },
   "scripts": {
     "start": "node src/index.js",
     "login": "node src/index.js --login",
@@ -12,6 +14,7 @@
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",
     "playwright-core": "^1.66.0",
+    "sharp": "^0.35.6",
     "zod": "^4.6.7"
   }
 }

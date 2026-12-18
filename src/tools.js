@@ -25,8 +25,8 @@ export function createServer(getPage) {
         const page = await getPage();
         if (new URL(page.url()).origin !== 'https://discord.com') throw Error('Open Discord Web in the MCP browser.');
         signal.throwIfAborted();
-        const result = await withDialogs(page, () => action(page, args, signal));
-        return { content: [{ type: 'text', text: JSON.stringify(result) }] };
+        const { images = [], ...result } = await withDialogs(page, () => action(page, args, signal));
+        return { content: [{ type: 'text', text: JSON.stringify(result) }, ...images] };
       } catch (error) {
         // The SDK sends error.message to the caller. Keep browser call logs,
         // local profile paths and DOM previews out of tool results.
@@ -47,8 +47,8 @@ export function createServer(getPage) {
     async page => ({ servers: await listServers(page) }));
   tool('list_channels', 'List visible channels and collapsed categories in one server. Set expand_categories to open the categories in the sidebar. Only readable channels support read_channel.',
     { ...guild, expand_categories: z.boolean().optional() }, listChannels);
-  tool('read_channel', 'Open a text or announcement channel and read messages in the current view. Opening a channel can mark it read.', channel, readChannel);
-  tool('scroll_channel', 'Scroll the open channel one screen toward older or newer messages and read the new view.',
+  tool('read_channel', 'Open a text or announcement channel and read visible messages with up to three inline image or GIF previews. Opening a channel can mark it read.', channel, readChannel);
+  tool('scroll_channel', 'Scroll the open channel one screen toward older or newer messages and read the new view with inline media previews.',
     { ...channel, direction: z.enum(['older', 'newer']) }, scrollChannel);
   tool('search_server', 'Search one open server using the Discord search bar. Use native syntax, e.g. in:announcements update. Returns the current page, not a complete history.',
     { ...guild, query }, async (page, args, signal) => {
@@ -57,7 +57,7 @@ export function createServer(getPage) {
       lastSearch = { page, server: args.server_id, ids: new Set(result.messages.map(m => m.id)) };
       return result;
     });
-  tool('open_result', 'Jump to a message ID from the current search results and read the surrounding loaded conversation. Radius is messages per side.',
+  tool('open_result', 'Jump to a message ID from the current search results and read the surrounding loaded conversation, prioritizing the hit for media previews. Radius is messages per side.',
     { ...guild, message_id: id, radius: z.number().int().min(0).max(10).default(3) }, async (page, args, signal) => {
       if (lastSearch?.page !== page || lastSearch.server !== args.server_id || !lastSearch.ids.has(args.message_id)) {
         throw Error('Select a message returned by the last search_server call for this server.');
