@@ -1,16 +1,16 @@
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
-import { chromium } from 'playwright-core';
+import { chromium, type Browser, type Page } from 'playwright-core';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import { createServer } from '../src/tools.js';
-import { readMessages } from '../src/messages.js';
+import { createServer } from '../src/tools.ts';
+import { readMessages } from '../src/messages.ts';
 
 const server = '100000000000000001';
 const channel = '200000000000000002';
 const ids = ['300000000000000001', '300000000000000002', '300000000000000003'];
-let browser;
-let page;
+let browser: Browser;
+let page: Page;
 
 before(async () => {
   browser = await chromium.launch(process.env.DISCORD_MCP_BROWSER_PATH
@@ -23,7 +23,7 @@ after(async () => { await browser?.close(); });
 
 // Each Discord timeline row has its own wrapper. Search can render the exact
 // same IDs elsewhere on the page, and a continuation can omit its author.
-function transcript(channelId) {
+function transcript(channelId: string) {
   const rows = ids.map((id, i) => `<div><li id="chat-messages-${channelId}-${id}">
     <div role="article" aria-labelledby="message-username-${ids[0]} message-content-${id}">
       ${i === 0 ? `<span id="message-username-${id}">Jo</span>` : ''}
@@ -61,7 +61,9 @@ test('server tools reject missing, mixed, DM and multi-line scopes before touchi
   await client.connect(clientTransport);
   try {
     const search = (await client.listTools()).tools.find(tool => tool.name === 'search_server');
-    const clientPattern = new RegExp(search.inputSchema.properties.query.pattern);
+    const query = search?.inputSchema.properties?.query;
+    assert.ok(query && 'pattern' in query && typeof query.pattern === 'string');
+    const clientPattern = new RegExp(query.pattern);
     assert.ok(clientPattern.test('in:memespam'));
     assert.ok(clientPattern.test('Zl Café {patch}'));
     for (const control of ['\t', '\n', '\r', '\u0085', '\u2028', '\u2029']) {
@@ -74,6 +76,8 @@ test('server tools reject missing, mixed, DM and multi-line scopes before touchi
     ]) {
       const result = await client.callTool({ name: 'search_server', arguments: args });
       assert.equal(result.isError, true);
+      assert.ok(!('toolResult' in result));
+      assert.equal(result.content[0].type, 'text');
       assert.match(result.content[0].text, /validation error/i);
     }
   } finally {

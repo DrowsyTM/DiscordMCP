@@ -1,5 +1,20 @@
-import { selectChannel, selectServer } from './navigation.js';
-import { readConversation } from './media.js';
+import { selectChannel, selectServer } from './navigation.ts';
+import { readConversation, type MediaState, type Preview } from './media.ts';
+import type { Page } from 'playwright-core';
+import type { ChannelArgs, OpenResultArgs, ScrollArgs, SearchArgs } from './tools.ts';
+
+export type ConversationOptions = { around?: string; radius?: number };
+type ReadOptions = ConversationOptions & { channelId?: string; search?: boolean; mediaState?: MediaState };
+type Message = {
+  id: string;
+  author: string | null;
+  timestamp: string | null;
+  content: string;
+  attachments?: string;
+  media?: string[];
+  channel?: string | null;
+  previews?: Preview[];
+};
 
 const timeline = 'main [data-list-id="chat-messages"]';
 const results = 'section[aria-label="Search Results"]';
@@ -7,9 +22,9 @@ const searchBox = '[role="combobox"][contenteditable="true"][aria-label^="Search
 
 // Runs in the page. A search result and a timeline row can share element IDs.
 // Resolve everything within the relevant list, including grouped author labels.
-export function readMessages(root, { channelId, around, radius, search = false, mediaState }) {
+export function readMessages(root: Element, { channelId, around, radius, search = false, mediaState }: ReadOptions): Message[] {
   const selector = search ? '[role="article"][id^="search-result-"]' : 'li[id^="chat-messages-"]';
-  let rows = [...root.querySelectorAll(selector)];
+  let rows = [...root.querySelectorAll<HTMLElement>(selector)];
   if (!search) {
     if (rows.some(row => !row.id.startsWith(`chat-messages-${channelId}-`))) {
       throw Error('The displayed messages belong to a different channel.');
@@ -17,34 +32,35 @@ export function readMessages(root, { channelId, around, radius, search = false, 
     if (around) {
       const index = rows.findIndex(row => row.id === `chat-messages-${channelId}-${around}`);
       if (index < 0) throw Error('The selected message is no longer displayed.');
+      if (radius === undefined) throw Error('A message radius is required.');
       rows = rows.slice(Math.max(0, index - radius), index + radius + 1);
     } else {
-      const view = root.closest('[role="group"]').getBoundingClientRect();
+      const view = root.closest('[role="group"]')!.getBoundingClientRect();
       rows = rows.filter(row => {
         const bounds = row.getBoundingClientRect();
         return bounds.bottom > view.top && bounds.top < view.bottom;
       });
     }
   }
-  if (!rows.length) throw Error('No message rows are visible. Check the Discord window.');
+  if (!rows.length) throw Error('No message rows are visible. Check the channel or restart with --headed to inspect Discord.');
   if (mediaState) {
     const ordered = rows.toReversed();
     if (around) ordered.unshift(...ordered.splice(ordered.findIndex(row => row.id.endsWith(`-${around}`)), 1));
     for (const row of ordered) {
-      const id = row.id.split('-').at(-1);
+      const id = row.id.slice(row.id.lastIndexOf('-') + 1);
       mediaState.discover(row, id, row.querySelector(`#message-accessories-${id}`));
     }
   }
   return rows.map(row => {
-    const id = row.id.split('-').at(-1);
+    const id = row.id.slice(row.id.lastIndexOf('-') + 1);
     const article = search ? row : row.querySelector('[role="article"]');
     const labels = article?.getAttribute('aria-labelledby')?.split(' ') ?? [];
     const authorId = labels.find(label => /^message-username-\d+$/.test(label));
-    const author = row.querySelector(`#message-username-${id}`) ??
-      (authorId && root.querySelector(`#${authorId}`));
-    const content = row.querySelector(`#message-content-${id}`);
-    const accessories = row.querySelector(`#message-accessories-${id}`);
-    const message = {
+    const author = row.querySelector<HTMLElement>(`#message-username-${id}`) ??
+      (authorId ? root.querySelector<HTMLElement>(`#${authorId}`) : null);
+    const content = row.querySelector<HTMLElement>(`#message-content-${id}`);
+    const accessories = row.querySelector<HTMLElement>(`#message-accessories-${id}`);
+    const message: Message = {
       id,
       author: author?.innerText.split('\n')[0] ?? null,
       timestamp: row.querySelector(`#message-timestamp-${id}`)?.getAttribute('datetime') ?? null,
@@ -55,26 +71,26 @@ export function readMessages(root, { channelId, around, radius, search = false, 
       .filter(img => img.getClientRects().length)
       .map(img => img.alt || img.getAttribute('aria-label') || 'Image');
     if (media.length) message.media = media;
-    if (search) message.channel = row.closest('[role="group"]').getAttribute('aria-label');
+    if (search) message.channel = row.closest('[role="group"]')!.getAttribute('aria-label');
     return message;
   });
 }
 
-function selectedServer(serverId) {
+function selectedServer(serverId: string) {
   return `[data-list-item-id="guildsnav___${serverId}"][aria-selected="true"]`;
 }
 
-async function activeChannel(page, serverId) {
+async function activeChannel(page: Page, serverId: string) {
   const selection = await page.evaluate(({ guild, prefix }) => {
     if (location.origin !== 'https://discord.com' || !document.querySelector(guild)) return null;
     const link = document.querySelector(`nav a[aria-current="page"][href^="${prefix}"]`);
-    return link?.getAttribute('href').slice(prefix.length);
+    return link?.getAttribute('href')?.slice(prefix.length);
   }, { guild: selectedServer(serverId), prefix: `/channels/${serverId}/` });
   if (!selection || !/^\d+$/.test(selection)) throw Error('Select a text channel in the requested server first.');
   return selection;
 }
 
-async function conversation(page, serverId, channelId, options = {}) {
+async function conversation(page: Page, serverId: string, channelId: string, options: ConversationOptions = {}) {
   const list = page.locator(timeline);
   const row = options.around ? `#chat-messages-${channelId}-${options.around}` : `li[id^="chat-messages-${channelId}-"]`;
   await list.locator(row).first().waitFor({ state: 'attached' });
@@ -83,12 +99,12 @@ async function conversation(page, serverId, channelId, options = {}) {
   return { server_id: serverId, channel_id: channelId, messages, images };
 }
 
-export async function readChannel(page, { server_id, channel_id }, signal) {
+export async function readChannel(page: Page, { server_id, channel_id }: ChannelArgs, signal: AbortSignal) {
   await selectChannel(page, server_id, channel_id, signal);
   return conversation(page, server_id, channel_id);
 }
 
-export async function scrollChannel(page, { server_id, channel_id, direction }) {
+export async function scrollChannel(page: Page, { server_id, channel_id, direction }: ScrollArgs) {
   if (await activeChannel(page, server_id) !== channel_id) throw Error('Open the requested channel with read_channel before scrolling.');
   const pane = page.locator('main [role="group"]').filter({ has: page.locator('[data-list-id="chat-messages"]') }).last();
   const view = await pane.evaluate(el => {
@@ -100,12 +116,12 @@ export async function scrollChannel(page, { server_id, channel_id, direction }) 
     await page.mouse.move(view.x, view.y);
     await page.mouse.wheel(0, Math.round(view.height * (up ? -0.8 : 0.8)));
     await page.waitForFunction(({ selector, top }) =>
-      document.querySelector(selector).closest('[role="group"]').scrollTop !== top, { selector: timeline, top: view.top });
+      document.querySelector(selector)!.closest('[role="group"]')!.scrollTop !== top, { selector: timeline, top: view.top });
   }
   return conversation(page, server_id, channel_id);
 }
 
-export async function searchServer(page, { server_id, query }, signal) {
+export async function searchServer(page: Page, { server_id, query }: SearchArgs, signal: AbortSignal) {
   await selectServer(page, server_id, signal);
   const channelId = await activeChannel(page, server_id);
   const field = page.locator(searchBox);
@@ -116,8 +132,8 @@ export async function searchServer(page, { server_id, query }, signal) {
     await panel.waitFor({ state: 'detached' });
   }
   await field.click();
-  const empty = await field.evaluate(el => [el.getAttribute('aria-label'), ''].includes(el.innerText.trim()));
-  if (!empty) throw Error('Clear the unfinished search in the Discord window first.');
+  const empty = await field.evaluate((el: HTMLElement) => [el.getAttribute('aria-label'), ''].includes(el.innerText.trim()));
+  if (!empty) throw Error('Clear the unfinished search in the Discord window first (restart with --headed if needed).');
   if (await activeChannel(page, server_id) !== channelId || !await field.evaluate(el => document.activeElement === el)) {
     throw Error('Search focus changed before entering the query.');
   }
@@ -131,7 +147,7 @@ export async function searchServer(page, { server_id, query }, signal) {
   await menu.getByRole('option').first().waitFor();
   const applied = await field.evaluate(el => ({
     active: el === document.activeElement,
-    filters: [...el.querySelectorAll('[class*="searchFilter_"]')].map(n => n.innerText.toLowerCase()),
+    filters: [...el.querySelectorAll<HTMLElement>('[class*="searchFilter_"]')].map(n => n.innerText.toLowerCase()),
     answers: el.querySelectorAll('[class*="searchAnswer_"]').length
   }));
   const operators = query.toLowerCase().match(/(?<!\S)(?:in|from|mentions|has|before|after|during|pinned):/g) ?? [];
@@ -155,7 +171,7 @@ export async function searchServer(page, { server_id, query }, signal) {
   return { server_id, query, count_label: heading.split('\n')[0], messages };
 }
 
-export async function openResult(page, { server_id, message_id, radius }, signal) {
+export async function openResult(page: Page, { server_id, message_id, radius }: OpenResultArgs, signal: AbortSignal) {
   const item = page.locator(`${results} li[role="listitem"] > [role="button"]`)
     .filter({ has: page.locator(`#search-result-${message_id}`) });
   if (!await item.count()) throw Error('The result is no longer in the search panel. Run search_server again.');
@@ -164,10 +180,10 @@ export async function openResult(page, { server_id, message_id, radius }, signal
   signal.throwIfAborted();
   // Activate Discord's result button itself. Hit-testing the centre of an
   // image result can target its media viewer instead of the result.
-  await item.evaluate(button => button.click());
+  await item.evaluate((button: HTMLElement) => button.click());
   const row = page.locator(`${timeline} li[id^="chat-messages-"][id$="-${message_id}"]`);
   await row.waitFor();
-  const channelId = (await row.getAttribute('id')).split('-')[2];
+  const channelId = (await row.getAttribute('id'))!.split('-')[2];
   await page.locator(`nav a[aria-current="page"][href="/channels/${server_id}/${channelId}"]`).waitFor();
   return conversation(page, server_id, channelId, { around: message_id, radius });
 }

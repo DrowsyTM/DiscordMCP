@@ -1,12 +1,12 @@
 # Discord MCP
 
-A personal, read-only MCP for navigating Discord Web as the signed-in user. It uses the normal Discord interface in a dedicated browser window. No bot, server installation, application verification, or token in the project.
+A personal, read-only MCP for navigating Discord Web as the signed-in user. It uses the normal Discord interface in a dedicated browser profile, headless by default. No bot, server installation, application verification, or token in the project.
 
 **Account risk:** [Discord prohibits automating normal accounts outside the OAuth2/bot API](https://docs.discord.com/developers/topics/oauth2#bot-vs-user-accounts). Using the browser does not grant an exception. This can cost you your account. Visiting a channel can clear unreads and signing in can affect presence. The tools don't send messages or reactions.
 
 ## Setup
 
-Use Node.js 22.14 or later, an English Discord interface and Microsoft Edge on Windows or Google Chrome elsewhere.
+Use Node.js 24 or later, an English Discord interface and Microsoft Edge on Windows or Google Chrome elsewhere. Node runs the TypeScript sources directly; no build is needed.
 
 ```sh
 npm ci
@@ -22,13 +22,15 @@ Register the server with your client's stdio configuration, replacing the path w
   "mcpServers": {
     "discord": {
       "command": "node",
-      "args": ["C:/path/to/DiscordMCP/src/index.js"]
+      "args": ["C:/path/to/DiscordMCP/src/index.ts"]
     }
   }
 }
 ```
 
-Use one MCP process per profile. The first tool call opens the browser. Leave the tab to the MCP while it's working. If the session expires, sign in in the open window and retry. Stop the MCP before running `npm run login` again.
+The first tool call starts the browser. It closes after 15 minutes without a tool call or when the MCP stops. The next call reuses your sign-in, not the previous tab: reopen a channel before scrolling or repeat a search before opening a result. Only one MCP or login session can use the profile at a time.
+
+If the session expires, stop the MCP, run `npm run login` and reconnect. For troubleshooting or manual verification, append `--headed` after `src/index.ts` in the MCP arguments and restart. Leave the window to the MCP during tool calls.
 
 The MCP closes recognized Nitro offers using their dismiss button. It leaves other dialogs, including verification and purchase confirmations, for you to review. If blocked, it reports the dialog title when available.
 
@@ -58,4 +60,4 @@ Each response includes at most three previews and 2 MiB of base64 image data. Th
 
 Small Discord controls or decorations may appear over a preview. The MCP skips spoilers, covered centers and overlapping messages or dialogs (`hidden`), clipped media (`outside_view`), unloaded or changed attachments (`unavailable`) and excess previews (`budget`). It doesn't reveal spoilers or start playback.
 
-Run `npm test` for local checks with a temporary browser and no Discord login.
+Run `npm run typecheck` to check the source and tests, then `npm test` for local checks with a temporary browser and no Discord login.

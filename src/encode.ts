@@ -1,14 +1,15 @@
-import sharp from 'sharp';
+import type { ImageContent } from '@modelcontextprotocol/sdk/types.js';
+import sharp, { type ResizeOptions } from 'sharp';
 
 const maxEdge = 1280;
-const fit = { fit: 'inside', withoutEnlargement: true };
+const fit: ResizeOptions = { fit: 'inside', withoutEnlargement: true };
 
-function thumbnail(frame) {
+function thumbnail(frame: Buffer) {
   return sharp(frame).resize(64, 64, fit).removeAlpha().raw().toBuffer();
 }
 
-async function hasMotion(frames) {
-  let first;
+async function hasMotion(frames: Buffer[]) {
+  let first: Buffer | undefined;
   for (let i = 1; i < frames.length; i++) {
     if (frames[0].equals(frames[i])) continue;
     first ??= await thumbnail(frames[0]);
@@ -17,7 +18,7 @@ async function hasMotion(frames) {
   return false;
 }
 
-async function previewPng(frames, frameCount, maxBytes) {
+async function previewPng(frames: Buffer[], frameCount: number, maxBytes: number) {
   const image = frameCount === 1
     ? sharp(frames[0])
     : sharp(frames, { join: { across: frameCount } });
@@ -28,7 +29,9 @@ async function previewPng(frames, frameCount, maxBytes) {
   return image.resize(maxEdge, maxEdge, fit).png().toBuffer();
 }
 
-export async function encodePreview(frames, remaining) {
+export async function encodePreview(
+  frames: Buffer[], remaining: number
+): Promise<{ block: ImageContent; frameCount: number } | null> {
   // Each complete four-character base64 group holds at most three bytes.
   const maxBytes = Math.floor(remaining / 4) * 3;
   if (!maxBytes) return null;

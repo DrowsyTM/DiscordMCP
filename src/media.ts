@@ -1,14 +1,47 @@
 import { setTimeout as delay } from 'node:timers/promises';
-import { encodePreview } from './encode.js';
+import type { ImageContent } from '@modelcontextprotocol/sdk/types.js';
+import type { JSHandle, Locator, Page } from 'playwright-core';
+import { encodePreview } from './encode.ts';
+import type { readMessages, ConversationOptions } from './messages.ts';
+
+export type MediaState = ReturnType<typeof timelineMedia>;
+
+type Omission = 'unavailable' | 'hidden' | 'outside_view';
+export type Preview = {
+  position: number;
+  omitted?: Omission | 'budget';
+  block_index?: number;
+  frame_count?: number;
+  kind?: 'image' | 'gif_still' | 'gif_samples';
+};
+
+type Candidate = {
+  pending?: boolean;
+  media?: HTMLImageElement | HTMLVideoElement;
+  source?: string;
+  gif?: boolean;
+  ready?: boolean;
+};
+type Slot = Candidate & { tile: Element; row: Element; id: string; position: number };
+type Clip = { x: number; y: number; width: number; height: number };
+type Inspection = { omitted: Omission } | { clip: Clip; paused: boolean };
+type Capture = {
+  index: number;
+  preview: Preview;
+  frames: Buffer[];
+  gif?: boolean;
+  paused?: boolean;
+  clip?: Clip;
+};
 
 // Runs in Chromium. Keep DOM identity and signed sources in this closure;
 // a re-render must not retarget a capture to a different post.
-function timelineMedia(list, channelId) {
+function timelineMedia(list: Element, channelId: string) {
   const pane = list.closest('[role="group"]');
-  const tiles = [];
-  function discover(row, id, area) {
+  const tiles: Slot[] = [];
+  function discover(row: Element, id: string, area: Element | null) {
     if (!area) return;
-    const seen = new Set();
+    const seen = new Set<Element>();
     for (const media of area.querySelectorAll('img, video')) {
       if (media.closest('[class*="repliedMessage_"], [class*="embedFull_"], [class*="emoji_"], [class*="avatar_"]')) continue;
       const tile = media.closest('[class*="mosaicItem_"], [class*="imageWrapper_"], [class*="gifVideo_"], [class*="embedVideo_"]');
@@ -22,9 +55,9 @@ function timelineMedia(list, channelId) {
 
   // Reserve the tile's position even if only its loading placeholder exists.
   // Re-resolve inside that same tile after Discord finishes painting.
-  function resolve(tile) {
-    let best;
-    for (const media of tile.querySelectorAll('img, video')) {
+  function resolve(tile: Element) {
+    let best: Candidate | undefined;
+    for (const media of tile.querySelectorAll<HTMLImageElement | HTMLVideoElement>('img, video')) {
       if (media.closest('[class*="repliedMessage_"], [class*="embedFull_"], [class*="emoji_"], [class*="avatar_"]')) continue;
       const source = media.currentSrc || media.src;
       if (media.matches('[class*="imagePlaceholder_"]') || (!source && media instanceof HTMLImageElement)) {
@@ -50,19 +83,19 @@ function timelineMedia(list, channelId) {
   function bind() {
     return tiles.map((slot, index) => {
       const { tile, row, id, position } = slot;
-      const candidate = row.contains(tile) && resolve(tile);
+      const candidate = row.contains(tile) ? resolve(tile) : undefined;
       if (!slot.pending && slot.source !== candidate?.source) return { id, position, unavailable: true };
       tiles[index] = { tile, row, id, position, ...candidate };
       return { id, position, gif: candidate?.gif, unavailable: !candidate?.media };
     });
   }
 
-  function concealed(el) {
+  function concealed(el: Element) {
     return el.closest('[class*="spoilerHidden"], [class*="hiddenSpoiler"], [class*="obscured_"], [hidden]') ||
       !el.checkVisibility({ visibilityProperty: true, opacityProperty: true });
   }
 
-  function visibleClip(el, rect) {
+  function visibleClip(el: Element, rect: DOMRect) {
     let { left, top, right, bottom } = rect;
     for (let parent = el.parentElement; parent; parent = parent.parentElement) {
       const { overflowX, overflowY } = getComputedStyle(parent);
@@ -86,9 +119,9 @@ function timelineMedia(list, channelId) {
 
   // A hover control on the edge is fine. A different conversation or a
   // dialog in any part of the clip is not, even if it ignores pointer events.
-  function covered({ row, tile, media, source }, rect) {
+  function covered({ row, tile, source }: Slot, media: Element, rect: DOMRect) {
     const center = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
-    if (!tile.contains(center)) return true;
+    if (!center || !tile.contains(center)) return true;
     if (center !== media && !center.matches('a[class*="originalLink_"]:empty') &&
         !(center instanceof HTMLImageElement && center.currentSrc === source)) return true;
     for (const other of document.querySelectorAll('[role="article"], [role="dialog"], [role="alertdialog"], dialog[open]')) {
@@ -101,9 +134,9 @@ function timelineMedia(list, channelId) {
     return false;
   }
 
-  function inspect(index) {
+  function inspect(index: number): Inspection {
     const { media, row, id, source } = tiles[index];
-    if (!media.isConnected || !row.contains(media) || row.id !== `chat-messages-${channelId}-${id}` ||
+    if (!media?.isConnected || !row.contains(media) || row.id !== `chat-messages-${channelId}-${id}` ||
         (media.currentSrc || media.src) !== source) return { omitted: 'unavailable' };
     if (concealed(media)) return { omitted: 'hidden' };
     if (media instanceof HTMLImageElement ? !media.complete || !media.naturalWidth : media.readyState < 2) {
@@ -112,10 +145,10 @@ function timelineMedia(list, channelId) {
     const rect = media.getBoundingClientRect();
     const clip = visibleClip(media, rect);
     if (!clip) return { omitted: 'outside_view' };
-    if (covered(tiles[index], rect)) return { omitted: 'hidden' };
+    if (covered(tiles[index], media, rect)) return { omitted: 'hidden' };
     return { clip, paused: media instanceof HTMLVideoElement && media.paused };
   }
-  function settling(around) {
+  function settling(around?: string) {
     if (around && list.querySelector('[class*="flashOverlay_"]')?.checkVisibility({ opacityProperty: true })) return true;
     let visible = 0;
     for (const { id, tile } of tiles) {
@@ -134,11 +167,16 @@ function timelineMedia(list, channelId) {
   return { discover, bind, inspect, settling, get count() { return tiles.length; } };
 }
 
-async function sample(page, state, item, deadline) {
+const clipKeys: (keyof Clip)[] = ['x', 'y', 'width', 'height'];
+
+async function sample(page: Page, state: JSHandle<MediaState>, item: Capture, deadline: number):
+  Promise<Omission | 'timeout' | undefined> {
   const bounds = () => state.evaluate((s, index) => s.inspect(index), item.index);
-  const { clip, omitted } = await bounds();
-  if (omitted) return omitted;
-  if (item.clip && Object.keys(clip).some(key => clip[key] !== item.clip[key])) return 'unavailable';
+  const before = await bounds();
+  if ('omitted' in before) return before.omitted;
+  const { clip } = before;
+  const previous = item.clip;
+  if (previous && clipKeys.some(key => clip[key] !== previous[key])) return 'unavailable';
   item.clip = clip;
   const timeout = Math.ceil(deadline - performance.now());
   if (timeout <= 0) return 'timeout';
@@ -146,24 +184,26 @@ async function sample(page, state, item, deadline) {
   try {
     frame = await page.screenshot({ clip, scale: 'css', caret: 'initial', timeout });
   } catch (error) {
-    if (error.name === 'TimeoutError') return 'timeout';
+    if (typeof error === 'object' && error && 'name' in error && error.name === 'TimeoutError') return 'timeout';
     throw error;
   }
   const after = await bounds();
-  if (after.omitted) return after.omitted;
-  if (Object.keys(clip).some(key => clip[key] !== after.clip[key])) return 'unavailable';
+  if ('omitted' in after) return after.omitted;
+  if (clipKeys.some(key => clip[key] !== after.clip[key])) return 'unavailable';
   item.paused = after.paused;
   item.frames.push(frame);
 }
 
-export async function readConversation(page, list, channelId, options, readMessages) {
+export async function readConversation(
+  page: Page, list: Locator, channelId: string, options: ConversationOptions, reader: typeof readMessages
+) {
   const { around } = options;
   const state = await list.evaluateHandle(timelineMedia, channelId);
   let messages;
-  const selected = [];
+  const selected: Capture[] = [];
   try {
     // Read labels and bind tile identities in one synchronous DOM snapshot.
-    messages = await list.evaluate(readMessages, { ...options, channelId, mediaState: state });
+    messages = await list.evaluate(reader, { ...options, channelId, mediaState: state });
     if (!await state.evaluate(s => s.count)) return { messages, images: [] };
     const posts = new Map(messages.map(m => [m.id, m]));
     // Only the jump animation needs a longer wait; don't wait on nearby posts.
@@ -176,8 +216,8 @@ export async function readConversation(page, list, channelId, options, readMessa
     const items = await state.evaluate(s => s.bind());
     const start = performance.now();
     for (const [index, item] of items.entries()) {
-      const preview = { position: item.position };
-      (posts.get(item.id).previews ??= []).push(preview);
+      const preview: Preview = { position: item.position };
+      (posts.get(item.id)!.previews ??= []).push(preview);
       if (item.unavailable) {
         preview.omitted = 'unavailable';
         continue;
@@ -186,7 +226,7 @@ export async function readConversation(page, list, channelId, options, readMessa
         preview.omitted = 'budget';
         continue;
       }
-      const target = { ...item, index, preview, frames: [] };
+      const target: Capture = { ...item, index, preview, frames: [] };
       const reason = await sample(page, state, target, start + 1000);
       if (reason) preview.omitted = reason === 'timeout' ? 'unavailable' : reason;
       else selected.push(target);
@@ -207,7 +247,7 @@ export async function readConversation(page, list, channelId, options, readMessa
   }
 
   let remaining = 2 * 1024 * 1024;
-  const images = [];
+  const images: ImageContent[] = [];
   for (const { preview, frames, gif } of selected) {
     if (preview.omitted) continue;
     const encoded = await encodePreview(frames, remaining);

@@ -1,22 +1,27 @@
 import assert from 'node:assert/strict';
 import { createServer as createHttpServer } from 'node:http';
 import { once } from 'node:events';
-import { after, before, test } from 'node:test';
+import { after, before, test, type TestContext } from 'node:test';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import { chromium } from 'playwright-core';
-import sharp from 'sharp';
-import { createServer } from '../src/tools.js';
+import { chromium, type Browser, type Page, type PageScreenshotOptions } from 'playwright-core';
+import sharp, { type OutputInfo, type Sharp } from 'sharp';
+import { z } from 'zod';
+import { createServer } from '../src/tools.ts';
 
 const client = new Client({ name: 'media-test', version: '1' });
 const channel = { server_id: '111', channel_id: '222' };
 const url = 'https://discord.com/channels/111/222';
 const host = 'https://media.discordapp.net';
 const attachments = `${host}/attachments/222`;
-const scroll = () => client.callTool({ name: 'scroll_channel', arguments: { ...channel, direction: 'newer' } });
-let browser;
-let page;
-const requests = [];
+async function scroll() {
+  const result = await client.callTool({ name: 'scroll_channel', arguments: { ...channel, direction: 'newer' } });
+  assert.ok(!('toolResult' in result));
+  return result;
+}
+let browser: Browser;
+let page: Page;
+const requests: string[] = [];
 
 // VP8/WebM served at a GIF player's .mp4 URL. Like the animated GIF below,
 // this is twelve 16x16 gray frames at 10 fps, increasing by 20 each frame.
@@ -31,7 +36,7 @@ before(async () => {
   const frames = Buffer.concat(Array.from({ length: 12 }, (_, i) => Buffer.alloc(16 * 16 * 3, 20 * i)));
   const gif = await sharp(frames, { raw: { width: 16, height: 192, pageHeight: 16, channels: 3 } })
     .gif({ delay: 100, loop: 0 }).toBuffer();
-  const png = {};
+  const png: Record<string, Buffer> = {};
   for (const color of ['red', 'blue', 'lime']) {
     png[`${color}.png`] = await sharp({ create: { width: 16, height: 16, channels: 3, background: color } }).png().toBuffer();
   }
@@ -42,12 +47,12 @@ before(async () => {
     const name = new URL(target).pathname.split('/').at(-1);
     if (name === 'tenor.mp4') return route.fulfill({ contentType: 'video/webm', body: movie });
     if (name === 'motion.gif') return route.fulfill({ contentType: 'image/gif', body: gif });
-    if (png[name]) return route.fulfill({ contentType: 'image/png', body: png[name] });
+    if (name && png[name]) return route.fulfill({ contentType: 'image/png', body: png[name] });
     return route.abort();
   });
   await page.goto(url);
   const [local, remote] = InMemoryTransport.createLinkedPair();
-  await createServer(() => page).connect(remote);
+  await createServer(run => run(page)).connect(remote);
   await client.connect(local);
 });
 
@@ -56,17 +61,17 @@ after(async () => {
   await browser?.close();
 });
 
-function row(id, tiles, text = '') {
+function row(id: number, tiles: string, text = '') {
   return `<li id="chat-messages-222-${id}"><div role="article">
     <span id="message-username-${id}">Alice</span><div id="message-content-${id}">${text}</div>
     <div id="message-accessories-${id}">${tiles}</div></div></li>`;
 }
 
-function tile(id, name, extra = '') {
+function tile(id: number, name: string, extra = '') {
   return `<div class="imageWrapper_test"><img alt="${name}" src="${attachments}/${id}/${name}?sig=private">${extra}</div>`;
 }
 
-async function show(rows, sidebar = '') {
+async function show(rows: string, sidebar = '') {
   await page.setContent(`<style>
     main { background: magenta } [role=group] { height: 480px; overflow: auto }
     ol { padding: 0; margin: 0 } li { list-style: none }
@@ -79,31 +84,52 @@ async function show(rows, sidebar = '') {
   requests.length = 0;
 }
 
-async function read(count) {
+const conversation = z.object({
+  messages: z.array(z.object({
+    id: z.string(),
+    author: z.string().nullable(),
+    content: z.string(),
+    media: z.array(z.string()).optional(),
+    previews: z.array(z.looseObject({
+      block_index: z.number().optional(),
+      omitted: z.string().optional(),
+      kind: z.string().optional(),
+    })).optional(),
+  })),
+});
+
+async function read(count: number) {
   const { content, isError } = await scroll();
-  assert.equal(isError, undefined, content[0].text);
+  const first = content[0];
+  assert.equal(first.type, 'text');
+  assert.equal(isError, undefined, first.text);
   assert.equal(content.length, count + 1);
-  assert.equal(content[0].type, 'text');
-  assert.doesNotMatch(content[0].text, /sig=private|media\.discordapp\.net/);
-  const { messages } = JSON.parse(content[0].text);
-  const images = new Map();
+  assert.doesNotMatch(first.text, /sig=private|media\.discordapp\.net/);
+  const { messages } = conversation.parse(JSON.parse(first.text));
+  const images = new Map<number, { data: Buffer; info: OutputInfo }>();
   for (const { previews = [] } of messages) {
     for (const { block_index } of previews) {
       if (block_index === undefined) continue;
       const block = content[block_index];
       assert.equal(block.type, 'image');
-      assert.ok(!content[0].text.includes(block.data));
-      const image = sharp(Buffer.from(block.data, 'base64'));
+      assert.ok(!first.text.includes(block.data));
+      const image: Sharp = sharp(Buffer.from(block.data, 'base64'));
       assert.equal(block.mimeType, `image/${(await image.metadata()).format}`);
       images.set(block_index, await image.removeAlpha().raw().toBuffer({ resolveWithObject: true }));
     }
   }
   assert.equal(images.size, count);
-  assert.ok(content.slice(1).reduce((total, block) => total + block.data.length, 0) <= 2 * 1024 * 1024);
+  let size = 0;
+  for (let i = 1; i < content.length; i++) {
+    const block = content[i];
+    assert.equal(block.type, 'image');
+    size += block.data.length;
+  }
+  assert.ok(size <= 2 * 1024 * 1024);
   return { messages, images };
 }
 
-const still = (position, block_index) => ({ position, block_index, kind: 'image', frame_count: 1 });
+const still = (position: number, block_index: number) => ({ position, block_index, kind: 'image', frame_count: 1 });
 
 test('only timeline uploads contribute pixels; labels and posted links survive', async () => {
   const excluded = tile(9, 'lime.png');
@@ -118,12 +144,12 @@ test('only timeline uploads contribute pixels; labels and posted links survive',
   const { messages, images } = await read(1);
   assert.deepEqual(messages.map(m => m.id), ['10', '11']);
   assert.equal(messages[0].content.trim(), link);
-  assert.ok(messages[0].media.includes(':wave:'));
+  assert.ok(messages[0].media?.includes(':wave:'));
   assert.equal(messages[1].content, '');
   assert.equal(messages[1].author, 'Alice');
-  assert.ok(messages[1].media.includes('red.png'));
+  assert.ok(messages[1].media?.includes('red.png'));
   assert.deepEqual(messages[1].previews, [still(1, 1)]);
-  assert.deepEqual(images.get(1).data, Buffer.alloc(48 * 48 * 3, Buffer.from([255, 0, 0])));
+  assert.deepEqual(images.get(1)?.data, Buffer.alloc(48 * 48 * 3, Buffer.from([255, 0, 0])));
   assert.deepEqual(requests, []);
   assert.equal(page.url(), url);
 });
@@ -135,7 +161,7 @@ test('a transparent link and small corner controls leave the attachment readable
   const button = '<button style="position:absolute;top:0;left:0;width:12px;height:12px;z-index:2">x</button>';
   await show(row(10, tile(1, 'blue.png', anchor + button)));
   const { images } = await read(1);
-  assert.deepEqual([...images.get(1).data.subarray(-3)], [0, 0, 255]);
+  assert.deepEqual(images.get(1)?.data.subarray(-3), Buffer.from([0, 0, 255]));
 });
 
 test('a different message overlapping even a corner blocks the preview', async () => {
@@ -147,24 +173,24 @@ test('a different message overlapping even a corner blocks the preview', async (
     other.style.cssText = `position:fixed;top:${y}px;left:${x}px;width:8px;height:8px;background:red;pointer-events:none`;
     document.body.append(other);
   });
-  assert.equal((await read(0)).messages[0].previews[0].omitted, 'hidden');
+  assert.equal((await read(0)).messages[0].previews?.[0].omitted, 'hidden');
 });
 
 test('fractional mosaic rounding keeps only complete visible pixels', async () => {
   await show(row(10, `<div style="height:47.45px;overflow:hidden">${tile(1, 'blue.png')}</div>`));
   const { images } = await read(1);
-  assert.equal(images.get(1).info.height, 47);
+  assert.equal(images.get(1)?.info.height, 47);
 });
 
 test('a nested gallery crop is not a complete image', async () => {
   await show(row(10, `<div style="width:40px;overflow:hidden">${tile(1, 'blue.png')}</div>`));
-  assert.equal((await read(0)).messages[0].previews[0].omitted, 'outside_view');
+  assert.equal((await read(0)).messages[0].previews?.[0].omitted, 'outside_view');
 });
 
 test('a hidden first copy cannot displace the visible attachment', async () => {
   await show(row(10, tile(1, 'blue.png').replace('<img', `<img hidden src="${attachments}/1/lime.png"><img`)));
   const { images } = await read(1);
-  assert.deepEqual([...images.get(1).data.subarray(0, 3)], [0, 0, 255]);
+  assert.deepEqual(images.get(1)?.data.subarray(0, 3), Buffer.from([0, 0, 255]));
 });
 
 test('unloaded tiles retain their gallery positions and can settle in place', async () => {
@@ -178,11 +204,13 @@ test('unloaded tiles retain their gallery positions and can settle in place', as
     setTimeout(() => {
       const img = new Image();
       img.src = src;
-      document.querySelector('.imagePlaceholder_test').replaceWith(img);
+      const placeholder = document.querySelector('.imagePlaceholder_test');
+      if (!placeholder) throw Error('Missing placeholder');
+      placeholder.replaceWith(img);
     }, 60);
   }, `${attachments}/1/red.png`);
   const { images } = await read(1);
-  assert.deepEqual([...images.get(1).data.subarray(0, 3)], [255, 0, 0]);
+  assert.deepEqual(images.get(1)?.data.subarray(0, 3), Buffer.from([255, 0, 0]));
 });
 
 test('an edit during settling cannot replace pixels or renumber the surviving image', async () => {
@@ -192,11 +220,13 @@ test('an edit during settling cannot replace pixels or renumber the surviving im
     // Edit only once settling has observed the original gallery, regardless
     // of how long MCP dispatch and browser startup take.
     const marker = document.querySelector('.imagePlaceholder_test');
-    marker.checkVisibility = function (options) {
-      delete this.checkVisibility;
+    if (!marker) throw Error('Missing placeholder');
+    marker.checkVisibility = function (this: Element, options) {
+      Reflect.deleteProperty(this, 'checkVisibility');
       const visible = this.checkVisibility(options);
       queueMicrotask(() => {
         const [first, second] = document.querySelectorAll('img');
+        if (!first.parentElement) throw Error('Missing image wrapper');
         first.parentElement.remove();
         second.src = src;
       });
@@ -207,7 +237,7 @@ test('an edit during settling cannot replace pixels or renumber the surviving im
   assert.deepEqual(messages[0].previews, [
     { position: 1, omitted: 'unavailable' }, { position: 2, omitted: 'unavailable' }, still(3, 1)
   ]);
-  assert.deepEqual([...images.get(1).data.subarray(0, 3)], [0, 255, 0]);
+  assert.deepEqual(images.get(1)?.data.subarray(0, 3), Buffer.from([0, 255, 0]));
 });
 
 test('an incomplete replacement with intrinsic dimensions is unavailable', async () => {
@@ -220,15 +250,18 @@ test('an incomplete replacement with intrinsic dimensions is unavailable', async
   await page.context().grantPermissions(['local-network-access'], { origin: 'https://discord.com' });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
-  const local = `http://127.0.0.1:${server.address().port}/slow.jpg`;
+  const address = server.address();
+  assert.ok(address && typeof address === 'object');
+  const local = `http://127.0.0.1:${address.port}/slow.jpg`;
   const pending = `${attachments}/1/loading.jpg`;
   await page.route(pending, route => route.fulfill({ status: 302, headers: { location: local } }), { times: 1 });
   await page.route(local, route => route.continue(), { times: 1 });
   try {
     await show(row(10, tile(1, 'blue.png') + tile(2, 'red.png')));
-    await page.locator('img').first().evaluate((el, src) => { el.src = src; }, pending);
+    await page.locator('img').first().evaluate((el: HTMLImageElement, src) => { el.src = src; }, pending);
     await page.waitForFunction(() => {
       const img = document.querySelector('img');
+      if (!img) throw Error('Missing image');
       return !img.complete && img.naturalWidth > 0;
     });
     const { messages } = await read(1);
@@ -245,9 +278,13 @@ test('minor canvas decoration does not suppress the underlying preview', async (
   const canvas = '<canvas class="canvas_test" width="48" height="48" style="position:absolute;inset:0;pointer-events:none;z-index:2"></canvas>';
   await show(row(10, tile(1, 'blue.png', anchor + canvas)));
   await read(1);
-  await page.locator('canvas').evaluate(el => el.getContext('2d').fillRect(4, 4, 5, 5));
+  await page.locator('canvas').evaluate((el: HTMLCanvasElement) => {
+    const context = el.getContext('2d');
+    if (!context) throw Error('Missing canvas context');
+    context.fillRect(4, 4, 5, 5);
+  });
   const { images } = await read(1);
-  assert.deepEqual([...images.get(1).data.subarray(-3)], [0, 0, 255]);
+  assert.deepEqual(images.get(1)?.data.subarray(-3), Buffer.from([0, 0, 255]));
 });
 
 test('a crowded gallery spends the cap newest first, in attachment order', async () => {
@@ -262,7 +299,9 @@ test('a crowded gallery spends the cap newest first, in attachment order', async
 test('oversized visible images are reduced without changing aspect ratio', async () => {
   await show(row(10, tile(1, 'blue.png').replace('<img', '<img style="width:1440px;height:180px"')));
   const { images } = await read(1);
-  const { width, height } = images.get(1).info;
+  const image = images.get(1);
+  assert.ok(image);
+  const { width, height } = image.info;
   assert.equal(width, 1280);
   assert.equal(height, 160);
 });
@@ -275,18 +314,19 @@ test('clipped, concealed, covered and broken attachments omit pixels without scr
   const before = await top();
   const { messages } = await read(0);
   assert.deepEqual(messages[0].previews, [{ position: 1, omitted: 'outside_view' }]);
+  assert.ok(messages[1].previews);
   const [spoiler, covered, broken] = messages[1].previews;
   assert.deepEqual(spoiler, { position: 1, omitted: 'hidden' });
-  assert.ok(['hidden', 'unavailable'].includes(covered.omitted));
+  assert.ok(covered.omitted && ['hidden', 'unavailable'].includes(covered.omitted));
   assert.deepEqual(broken, { position: 3, omitted: 'unavailable' });
   assert.equal(await top(), before);
 });
 
 // Change the real page immediately after Chromium returns pixels, before the
 // reader can accept them. No timer races with screenshot or sampling latency.
-function duringCapture(t, mutate) {
+function duringCapture(t: TestContext, mutate: () => void) {
   const capture = page.screenshot.bind(page);
-  t.mock.method(page, 'screenshot', async options => {
+  t.mock.method(page, 'screenshot', async (options?: PageScreenshotOptions) => {
     const bytes = await capture(options);
     await page.evaluate(mutate);
     return bytes;
@@ -295,17 +335,26 @@ function duringCapture(t, mutate) {
 
 test('a row moving during capture invalidates the frame', async t => {
   await show(row(10, tile(1, 'motion.gif')));
-  duringCapture(t, () => { document.querySelector('li').style.transform = 'translateX(80px)'; });
+  duringCapture(t, () => {
+    const row = document.querySelector('li');
+    if (!row) throw Error('Missing row');
+    row.style.transform = 'translateX(80px)';
+  });
   const { messages } = await read(0);
   assert.deepEqual(messages[0].previews, [{ position: 1, omitted: 'unavailable' }]);
 });
 
 test('switching channels mid-capture aborts the entire response', async t => {
   await show(row(10, tile(1, 'blue.png')));
-  duringCapture(t, () => { document.querySelector('nav a').href = '/channels/111/333'; });
+  duringCapture(t, () => {
+    const link = document.querySelector<HTMLAnchorElement>('nav a');
+    if (!link) throw Error('Missing channel link');
+    link.href = '/channels/111/333';
+  });
   const result = await scroll();
   assert.equal(result.isError, true);
   assert.deepEqual(result.content.map(block => block.type), ['text']);
+  assert.equal(result.content[0].type, 'text');
   assert.doesNotMatch(result.content[0].text, /sig=private/);
 });
 
@@ -314,22 +363,24 @@ const player = `<div class="imageWrapper_test">${video}<span class="gifTag_test"
 
 test('playing image and video GIFs produce chronological strips without player interaction', async t => {
   const capture = page.screenshot.bind(page);
-  const samples = [[], []];
+  const samples: Buffer[][] = [[], []];
   let count = 0;
-  t.mock.method(page, 'screenshot', async options => {
+  t.mock.method(page, 'screenshot', async (options?: PageScreenshotOptions) => {
     const frame = await capture(options);
     samples[count++ % 2].push(frame);
     return frame;
   });
   await show(row(10, tile(1, 'motion.gif') + player));
-  await page.locator('video').evaluate(async el => {
+  await page.locator('video').evaluate(async (el: HTMLVideoElement) => {
     await el.play();
     el.onpause = el.onseeking = () => { el.dataset.touched = 'yes'; };
   });
   const { messages, images } = await read(2);
   for (const position of [1, 2]) {
-    assert.deepEqual(messages[0].previews[position - 1], { position, block_index: position, kind: 'gif_samples', frame_count: 3 });
-    const { data, info } = images.get(position);
+    assert.deepEqual(messages[0].previews?.[position - 1], { position, block_index: position, kind: 'gif_samples', frame_count: 3 });
+    const image = images.get(position);
+    assert.ok(image);
+    const { data, info } = image;
     assert.equal(info.width, 3 * info.height);
     const originals = await Promise.all(samples[position - 1].map(frame => sharp(frame).removeAlpha().raw().toBuffer()));
     for (let y = 0; y < info.height; y++) {
@@ -338,25 +389,29 @@ test('playing image and video GIFs produce chronological strips without player i
       assert.deepEqual(data.subarray(y * stride * 3, (y + 1) * stride * 3), expected);
     }
   }
-  assert.equal(await page.locator('video').evaluate(el => !el.paused && !el.dataset.touched), true);
+  assert.equal(await page.locator('video').evaluate((el: HTMLVideoElement) => !el.paused && !el.dataset.touched), true);
 });
 
 test('a GIF starting during the placeholder fade is sampled as motion', async () => {
   await show(row(10, player.replace('</div>', '<span class="imagePlaceholder_test" style="display:block;height:1px"></span></div>')));
   await page.evaluate(() => {
     setTimeout(async () => {
-      await document.querySelector('video').play();
-      document.querySelector('.imagePlaceholder_test').remove();
+      const video = document.querySelector('video');
+      if (!video) throw Error('Missing video');
+      await video.play();
+      const placeholder = document.querySelector('.imagePlaceholder_test');
+      if (!placeholder) throw Error('Missing placeholder');
+      placeholder.remove();
     }, 80);
   });
-  assert.equal((await read(1)).messages[0].previews[0].kind, 'gif_samples');
+  assert.equal((await read(1)).messages[0].previews?.[0].kind, 'gif_samples');
 });
 
 test('a later capture deadline keeps the last validated GIF still', async t => {
   await show(row(10, tile(1, 'motion.gif')));
   const capture = page.screenshot.bind(page);
   let count = 0;
-  t.mock.method(page, 'screenshot', async options => {
+  t.mock.method(page, 'screenshot', async (options?: PageScreenshotOptions) => {
     if (++count > 1) throw Object.assign(new Error('capture deadline'), { name: 'TimeoutError' });
     return capture(options);
   });

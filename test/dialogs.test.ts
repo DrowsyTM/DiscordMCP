@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
-import { chromium } from 'playwright-core';
+import { chromium, type Browser, type Page } from 'playwright-core';
+import { z } from 'zod';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import { createServer } from '../src/tools.js';
-import { openResult } from '../src/messages.js';
+import { createServer } from '../src/tools.ts';
+import { openResult } from '../src/messages.ts';
 import sharp from 'sharp';
 
 const serverId = '100000000000000001';
@@ -21,8 +22,16 @@ const promo = `<div role="dialog" aria-modal="true" aria-label="Try Nitro">
   <button aria-label="Close" onclick="this.parentElement.remove()">X</button>
 </div>`;
 const client = new Client({ name: 'dialog-test', version: '1' });
-let browser;
-let page;
+let browser: Browser;
+let page: Page;
+
+async function callTool(name: string, args?: Record<string, unknown>) {
+  const result = await client.callTool(args ? { name, arguments: args } : { name });
+  assert.ok(!('toolResult' in result));
+  const first = result.content[0];
+  assert.equal(first.type, 'text');
+  return { text: first.text, content: result.content, isError: result.isError };
+}
 
 before(async () => {
   browser = await chromium.launch(process.env.DISCORD_MCP_BROWSER_PATH
@@ -34,7 +43,7 @@ before(async () => {
   await page.route('**/*', route => route.fulfill({ contentType: 'text/html', body: sidebar }));
   await page.goto('https://discord.com/channels/@me');
   const [local, remote] = InMemoryTransport.createLinkedPair();
-  await createServer(() => page).connect(remote);
+  await createServer(run => run(page)).connect(remote);
   await client.connect(local);
 });
 
@@ -45,8 +54,9 @@ after(async () => {
 
 test('a Nitro offer closes without claiming it and listing continues in the same call', async () => {
   await page.setContent(sidebar + promo);
-  const result = await client.callTool({ name: 'list_servers' });
-  assert.deepEqual(JSON.parse(result.content[0].text).servers, [{ id: serverId, name: 'Server' }]);
+  const result = await callTool('list_servers');
+  const { servers } = z.object({ servers: z.unknown() }).parse(JSON.parse(result.text));
+  assert.deepEqual(servers, [{ id: serverId, name: 'Server' }]);
   assert.equal(await page.locator('[role=dialog]').count(), 0);
   assert.notEqual(await page.title(), 'claimed');
 });
@@ -64,9 +74,10 @@ test('a promo appearing during navigation does not prevent opening a channel', a
   </script><main><div role="group"><ol data-list-id="chat-messages">
     <li id="chat-messages-${channelId}-999">Latest</li>
   </ol></div></main>`);
-  const result = await client.callTool({ name: 'read_channel', arguments: {server_id: serverId, channel_id: channelId} });
-  assert.equal(result.isError, undefined, result.content[0].text);
-  assert.equal(JSON.parse(result.content[0].text).messages[0].content, 'Latest');
+  const result = await callTool('read_channel', { server_id: serverId, channel_id: channelId });
+  assert.equal(result.isError, undefined, result.text);
+  const { messages } = z.object({ messages: z.array(z.object({ content: z.string() })) }).parse(JSON.parse(result.text));
+  assert.equal(messages[0].content, 'Latest');
   assert.equal(await page.locator('[role=dialog]').count(), 0);
 });
 
@@ -74,9 +85,9 @@ test('confirmation and verification prompts remain untouched, even if they menti
   for (const heading of ['Confirm Nitro purchase', 'Verify your account', 'Delete message']) {
     await page.setContent(`${sidebar}<div role="dialog"><h2>${heading}</h2><p>Try Nitro for free</p>
       <button onclick="this.parentElement.remove()">Close</button><button>Confirm</button></div>`);
-    const result = await client.callTool({ name: 'list_servers' });
+    const result = await callTool('list_servers');
     assert.equal(result.isError, true);
-    assert.ok(result.content[0].text.includes(heading));
+    assert.ok(result.text.includes(heading));
     assert.equal(await page.locator('[role=dialog]').count(), 1);
   }
 });
@@ -89,10 +100,13 @@ test('list_channels distinguishes collapsed, muted and voice channels', async ()
       <a href="/channels/${serverId}/345" aria-label="memespam (text channel), Muted">memespam</a>
       <a href="/channels/${serverId}/456" aria-label="Calls (voice channel)">Calls</a>
     </div>`));
-  const list = async expand_categories => {
-    const result = await client.callTool({ name: 'list_channels', arguments: { server_id: serverId, expand_categories } });
-    assert.equal(result.isError, undefined, result.content[0].text);
-    return JSON.parse(result.content[0].text);
+  const list = async (expand_categories: boolean) => {
+    const result = await callTool('list_channels', { server_id: serverId, expand_categories });
+    assert.equal(result.isError, undefined, result.text);
+    return z.object({
+      collapsed_categories: z.array(z.string()),
+      channels: z.array(z.object({ name: z.string(), readable: z.boolean() })),
+    }).parse(JSON.parse(result.text));
   };
   assert.deepEqual((await list(false)).collapsed_categories, ['Social']);
   const expanded = await list(true);
@@ -120,7 +134,7 @@ test('opening an image result activates the result, not the media preview', asyn
 test('search stays text-only; opening a hit gives its gallery priority over newer posts', async () => {
   const pixel = await sharp({ create: { width: 32, height: 32, channels: 3, background: 'blue' } }).png().toBuffer();
   await page.route('https://media.discordapp.net/**', route => route.fulfill({ contentType: 'image/png', body: pixel }));
-  const gallery = id => `<div id="message-accessories-${id}">${[1, 2].map(n =>
+  const gallery = (id: number) => `<div id="message-accessories-${id}">${[1, 2].map(n =>
     `<span class="imageWrapper_test"><img alt="photo" src="https://media.discordapp.net/attachments/${channelId}/${id}${n}/pic.png"></span>`
   ).join('')}</div>`;
   await page.setContent(sidebar.replace('<a href', '<a aria-current="page" href') + `
@@ -148,15 +162,34 @@ test('search stays text-only; opening a hit gives its gallery priority over newe
         };
       </script>
     </ol></div></main>`);
-  const search = await client.callTool({ name: 'search_server', arguments: { server_id: serverId, query: 'photo' } });
+  const search = await callTool('search_server', { server_id: serverId, query: 'photo' });
   assert.deepEqual(search.content.map(block => block.type), ['text']);
-  assert.deepEqual(JSON.parse(search.content[0].text).messages[0].media, ['photo', 'photo']);
-  const opened = await client.callTool({ name: 'open_result', arguments: { server_id: serverId, message_id: '991' } });
+  const { messages } = z.object({ messages: z.array(z.object({ media: z.array(z.string()) })) }).parse(JSON.parse(search.text));
+  assert.deepEqual(messages[0].media, ['photo', 'photo']);
+  const opened = await callTool('open_result', { server_id: serverId, message_id: '991' });
   assert.deepEqual(opened.content.map(block => block.type), ['text', 'image', 'image', 'image']);
-  const [hit, middle, newest] = JSON.parse(opened.content[0].text).messages;
+  const preview = z.object({ position: z.number(), block_index: z.number().optional(), omitted: z.string().optional() });
+  const conversation = z.object({ messages: z.array(z.object({ previews: z.array(preview) })) });
+  const [hit, middle, newest] = conversation.parse(JSON.parse(opened.text)).messages;
   assert.deepEqual(hit.previews.map(p => [p.position, p.block_index]), [[1, 1], [2, 2]]);
   assert.equal(middle.previews[0].omitted, 'unavailable');
   assert.equal(middle.previews[1].omitted, 'budget');
   assert.equal(newest.previews[0].block_index, 3);
   assert.equal(newest.previews[1].omitted, 'budget');
+
+  // A new browser after idle shutdown has no previous search, even if the
+  // restored page happens to contain an identically numbered result.
+  const original = page;
+  page = await browser.newPage();
+  try {
+    await page.route('**/*', route => route.fulfill({ contentType: 'text/html', body: sidebar }));
+    await page.goto('https://discord.com/channels/@me');
+    await page.setContent('<section aria-label="Search Results"><li role="listitem"><div role="button"><div id="search-result-991"></div></div></li></section>');
+    const expired = await callTool('open_result', { server_id: serverId, message_id: '991' });
+    assert.equal(expired.isError, true);
+    assert.match(expired.text, /search_server/);
+  } finally {
+    await page.close();
+    page = original;
+  }
 });

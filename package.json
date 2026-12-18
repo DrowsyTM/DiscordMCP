@@ -4,17 +4,23 @@
   "private": true,
   "type": "module",
   "engines": {
-    "node": ">=22.14"
+    "node": ">=24"
   },
   "scripts": {
-    "start": "node src/index.js",
-    "login": "node src/index.js --login",
+    "start": "node src/index.ts",
+    "login": "node src/index.ts --login",
+    "typecheck": "tsc --noEmit",
     "test": "node --test"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",
+    "fs-native-extensions": "^1.6.0",
     "playwright-core": "^1.66.0",
     "sharp": "^0.35.6",
     "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.5",
+    "typescript": "^7.1.2"
   }
 }
