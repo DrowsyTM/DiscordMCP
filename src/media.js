@@ -57,149 +57,94 @@ function timelineMedia(list, channelId) {
     });
   }
 
-  // CSS transparency says nothing about the canvas bitmap. Check native
-  // alpha in the overlapping region without changing the page's context.
-  function canvasCovers(canvas, box, rect) {
-    if (!canvas.width || !canvas.height) return false;
-    const sx = canvas.width / box.width, sy = canvas.height / box.height;
-    const left = Math.max(0, Math.floor((rect.left - box.left) * sx));
-    const top = Math.max(0, Math.floor((rect.top - box.top) * sy));
-    const width = Math.min(canvas.width, Math.ceil((rect.right - box.left) * sx)) - left;
-    const height = Math.min(canvas.height, Math.ceil((rect.bottom - box.top) * sy)) - top;
-    if (width * height > 4_194_304 || getComputedStyle(canvas).transform !== 'none') return true;
-    const ctx = new OffscreenCanvas(width, height).getContext('2d');
-    ctx.drawImage(canvas, -left, -top);
-    try {
-      const { data } = ctx.getImageData(0, 0, width, height);
-      for (let i = 3; i < data.length; i += 4) if (data[i]) return true;
-      return false;
-    } catch (error) {
-      if (error.name === 'SecurityError') return true;
-      throw error;
-    }
+  function concealed(el) {
+    return el.closest('[class*="spoilerHidden"], [class*="hiddenSpoiler"], [class*="obscured_"], [hidden]') ||
+      !el.checkVisibility({ visibilityProperty: true, opacityProperty: true });
   }
 
-  // Discord places a transparent original-link anchor over each upload.
-  // Chromium considers that occlusion. Accept only that empty anchor or
-  // an identical displayed copy, never a generic overlay.
-  function coveredByOwnTile({ media, tile, source }, rect) {
-    const top = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
-    if (!tile.contains(top) || top === media) return false;
-    const style = getComputedStyle(top);
-    const link = top.matches('a[class*="originalLink_"]:empty') &&
-      style.backgroundColor === 'rgba(0, 0, 0, 0)' && style.backgroundImage === 'none';
-    if (!link && !(top instanceof HTMLImageElement && top.currentSrc === source)) return false;
-    const box = top.getBoundingClientRect();
-    if (['x', 'y', 'width', 'height'].some(k => Math.abs(box[k] - rect[k]) > 1)) return false;
-    for (let node = media; node; node = node.parentElement) {
-      const css = getComputedStyle(node);
-      if (css.filter !== 'none' || css.opacity !== '1') return false;
-      for (const sibling of node.parentElement?.children ?? []) {
-        if (sibling !== node && sibling !== top && overlaps(sibling)) return false;
+  function visibleClip(el, rect) {
+    let { left, top, right, bottom } = rect;
+    for (let parent = el.parentElement; parent; parent = parent.parentElement) {
+      const { overflowX, overflowY } = getComputedStyle(parent);
+      const view = parent.getBoundingClientRect();
+      if (parent === pane || overflowX !== 'visible') {
+        left = Math.max(left, view.left, 0);
+        right = Math.min(right, view.right, innerWidth);
       }
-    }
-    return true;
-
-    function overlaps(el) {
-      const r = el.getBoundingClientRect();
-      const intersects = r.width && r.height && r.left < rect.right && r.right > rect.left &&
-        r.top < rect.bottom && r.bottom > rect.top;
-      if (intersects && el.checkVisibility({ visibilityProperty: true, opacityProperty: true })) {
-        // Full-window background and transparent layer roots can contain
-        // positioned children. Check descendants even for zero-size parents.
-        const css = getComputedStyle(el);
-        const background = el.matches('div[class*="bg_"]') && document.elementsFromPoint(rect.x + rect.width / 2,
-          rect.y + rect.height / 2).indexOf(el) > 0;
-        const layer = css.pointerEvents === 'none' && css.backgroundColor === 'rgba(0, 0, 0, 0)' &&
-          css.backgroundImage === 'none' && el.matches('div[class*="layerContainer_"], canvas[class*="canvas_"]');
-        if (!background && !layer) return true;
-        if (el instanceof HTMLCanvasElement && canvasCovers(el, r, rect)) return true;
+      if (parent === pane || overflowY !== 'visible') {
+        top = Math.max(top, view.top, 0);
+        bottom = Math.min(bottom, view.bottom, innerHeight);
       }
-      for (const child of el.children) if (overlaps(child)) return true;
-      return false;
+      if (parent === pane) break;
     }
+    // Discord rounds mosaic cells independently of the image inside them.
+    if (rect.width - (right - left) >= 1 || rect.height - (bottom - top) >= 1) return null;
+    const x = Math.ceil(left), y = Math.ceil(top);
+    const width = Math.floor(right) - x, height = Math.floor(bottom) - y;
+    return width > 0 && height > 0 ? { x, y, width, height } : null;
   }
 
-  async function inspect(index, timeout) {
+  // A hover control on the edge is fine. A different conversation or a
+  // dialog in any part of the clip is not, even if it ignores pointer events.
+  function covered({ row, tile, media, source }, rect) {
+    const center = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
+    if (!tile.contains(center)) return true;
+    if (center !== media && !center.matches('a[class*="originalLink_"]:empty') &&
+        !(center instanceof HTMLImageElement && center.currentSrc === source)) return true;
+    for (const other of document.querySelectorAll('[role="article"], [role="dialog"], [role="alertdialog"], dialog[open]')) {
+      if (row.contains(other) && other.contains(media)) continue;
+      const r = other.getBoundingClientRect();
+      if (r.width && r.height && r.left < rect.right && r.right > rect.left &&
+          r.top < rect.bottom && r.bottom > rect.top &&
+          other.checkVisibility({ visibilityProperty: true, opacityProperty: true })) return true;
+    }
+    return false;
+  }
+
+  function inspect(index) {
     const { media, row, id, source } = tiles[index];
     if (!media.isConnected || !row.contains(media) || row.id !== `chat-messages-${channelId}-${id}` ||
         (media.currentSrc || media.src) !== source) return { omitted: 'unavailable' };
-    if (media.closest('[class*="spoilerHidden"], [class*="hiddenSpoiler"], [class*="obscured_"], [hidden]') ||
-        !media.checkVisibility({ visibilityProperty: true, opacityProperty: true })) return { omitted: 'hidden' };
+    if (concealed(media)) return { omitted: 'hidden' };
     if (media instanceof HTMLImageElement ? !media.complete || !media.naturalWidth : media.readyState < 2) {
       return { omitted: 'unavailable' };
     }
-    const view = pane.getBoundingClientRect();
     const rect = media.getBoundingClientRect();
-    if (rect.left < view.left || rect.right > view.right || rect.top < view.top || rect.bottom > view.bottom) {
-      return { omitted: 'outside_view' };
-    }
-    // Unlike a centre hit test, Chromium also checks partial occlusion and filters.
-    const entry = await new Promise(resolve => {
-      const observer = new IntersectionObserver(([record]) => {
-        observer.disconnect();
-        clearTimeout(timer);
-        resolve(record);
-      }, { trackVisibility: true, delay: 100, threshold: 1 });
-      const timer = setTimeout(() => {
-        observer.disconnect();
-        resolve(null);
-      }, timeout);
-      observer.observe(media);
-    });
-    if (!entry) return { omitted: 'timeout' };
-    if (!media.isConnected || (media.currentSrc || media.src) !== source) return { omitted: 'unavailable' };
-    // Chromium rounds fractional CSS pixels when a search pane narrows chat.
-    const visible = entry.intersectionRect;
-    if (visible.width < rect.width - 1 || visible.height < rect.height - 1) return { omitted: 'outside_view' };
-    if (!entry.isVisible && !coveredByOwnTile(tiles[index], rect)) return { omitted: 'hidden' };
-    const x = Math.ceil(Math.max(rect.left, visible.left)), y = Math.ceil(Math.max(rect.top, visible.top));
-    const width = Math.floor(Math.min(rect.right, visible.right)) - x;
-    const height = Math.floor(Math.min(rect.bottom, visible.bottom)) - y;
-    if (width < 1 || height < 1) return { omitted: 'unavailable' };
-    return { clip: { x, y, width, height }, paused: media instanceof HTMLVideoElement && media.paused };
+    const clip = visibleClip(media, rect);
+    if (!clip) return { omitted: 'outside_view' };
+    if (covered(tiles[index], rect)) return { omitted: 'hidden' };
+    return { clip, paused: media instanceof HTMLVideoElement && media.paused };
   }
-  function settling() {
-    // The jump highlight can be a sibling of the row, not a child.
-    if (list.querySelector('[class*="flashOverlay_"]')?.checkVisibility({ opacityProperty: true })) return true;
-    return tiles.some(({ tile }) => {
+  function settling(around) {
+    if (around && list.querySelector('[class*="flashOverlay_"]')?.checkVisibility({ opacityProperty: true })) return true;
+    let visible = 0;
+    for (const { id, tile } of tiles) {
+      if (around && id !== around) break;
       const candidate = resolve(tile);
       const media = candidate?.media;
-      return candidate?.pending ||
-        tile.querySelector('[class*="imagePlaceholder_"]')?.checkVisibility({ opacityProperty: true, visibilityProperty: true }) ||
-        (media instanceof HTMLImageElement && !media.complete) ||
-        (media instanceof HTMLVideoElement && media.readyState < 2);
-    });
+      const target = media ?? tile;
+      if (concealed(target) || !visibleClip(target, target.getBoundingClientRect())) continue;
+      if (candidate?.pending || (media instanceof HTMLImageElement && !media.complete) ||
+          (media instanceof HTMLVideoElement && media.readyState < 2) ||
+          tile.querySelector('[class*="imagePlaceholder_"]')?.checkVisibility({ opacityProperty: true, visibilityProperty: true })) return true;
+      if (++visible === 3) break;
+    }
+    return false;
   }
   return { discover, bind, inspect, settling, get count() { return tiles.length; } };
 }
 
 async function sample(page, state, item, deadline) {
-  const remaining = () => Math.ceil(deadline - performance.now());
-  async function bounds() {
-    const timeout = remaining();
-    const unavailable = { omitted: 'timeout' };
-    if (timeout <= 0) return unavailable;
-    // Background tabs can throttle browser-side timers too.
-    let timer;
-    try {
-      return await Promise.race([
-        state.evaluate((s, args) => s.inspect(args.index, args.timeout), { index: item.index, timeout }),
-        new Promise(resolve => { timer = setTimeout(resolve, timeout, unavailable); })
-      ]);
-    } finally {
-      clearTimeout(timer);
-    }
-  }
+  const bounds = () => state.evaluate((s, index) => s.inspect(index), item.index);
   const { clip, omitted } = await bounds();
   if (omitted) return omitted;
   if (item.clip && Object.keys(clip).some(key => clip[key] !== item.clip[key])) return 'unavailable';
   item.clip = clip;
-  const timeout = remaining();
+  const timeout = Math.ceil(deadline - performance.now());
   if (timeout <= 0) return 'timeout';
   let frame;
   try {
-    frame = await page.screenshot({ clip, scale: 'css', timeout });
+    frame = await page.screenshot({ clip, scale: 'css', caret: 'initial', timeout });
   } catch (error) {
     if (error.name === 'TimeoutError') return 'timeout';
     throw error;
@@ -221,12 +166,11 @@ export async function readConversation(page, list, channelId, options, readMessa
     messages = await list.evaluate(readMessages, { ...options, channelId, mediaState: state });
     if (!await state.evaluate(s => s.count)) return { messages, images: [] };
     const posts = new Map(messages.map(m => [m.id, m]));
-    // Let Discord finish its jump highlight and placeholder fade before
-    // measuring the first frame. Never dismiss or hide an overlay ourselves.
+    // Only the jump animation needs a longer wait; don't wait on nearby posts.
     const settleBy = performance.now() + (around ? 2500 : 400);
     // The target can already be present before Discord paints the jump.
     if (around) await delay(100);
-    while (performance.now() < settleBy && await state.evaluate(s => s.settling())) {
+    while (performance.now() < settleBy && await state.evaluate((s, hit) => s.settling(hit), around)) {
       await delay(50);
     }
     const items = await state.evaluate(s => s.bind());

@@ -54,6 +54,8 @@ This version is server-only. No tool searches multiple servers, includes DMs, or
 
 The first content block is still JSON. For example, `"previews":[{"position":1,"block_index":1,"frame_count":1,"kind":"image"}]` means the post's first media tile is in `content[1]`. A `gif_samples` strip shows up to three moments from left to right, not a complete loop. A `gif_still` shows one observed frame.
 
-Each response includes at most three previews and 2 MiB of base64 image data. The opened hit comes first, then newer posts before older ones. An omitted preview has a reason: `hidden` (covered or concealed), `outside_view` (including partially visible), `unavailable` (not loaded or changed), or `budget`. Scroll to bring an attachment fully into view. The MCP doesn't reveal spoilers or start playback.
+Each response includes at most three previews and 2 MiB of base64 image data. The opened hit comes first, then newer posts before older ones. Opening a hit doesn't wait for nearby attachments to load.
+
+Small Discord controls or decorations may appear over a preview. The MCP skips spoilers, covered centers and overlapping messages or dialogs (`hidden`), clipped media (`outside_view`), unloaded or changed attachments (`unavailable`) and excess previews (`budget`). It doesn't reveal spoilers or start playback.
 
 Run `npm test` for local checks with a temporary browser and no Discord login.

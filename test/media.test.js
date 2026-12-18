@@ -128,15 +128,37 @@ test('only timeline uploads contribute pixels; labels and posted links survive',
   assert.equal(page.url(), url);
 });
 
-test('transparent original link permits the image but not an overlapping panel', async () => {
+test('a transparent link and small corner controls leave the attachment readable', async () => {
   const anchor = '<a class="originalLink_test" style="position:absolute;inset:0;z-index:1"></a>';
   await show(row(10, tile(1, 'blue.png', anchor)));
   assert.deepEqual((await read(1)).messages[0].previews, [still(1, 1)]);
-  await show(row(10, tile(1, 'blue.png', anchor + '<div style="position:absolute;top:0;left:0;width:10px;height:10px;background:black;z-index:2"></div>')));
+  const button = '<button style="position:absolute;top:0;left:0;width:12px;height:12px;z-index:2">x</button>';
+  await show(row(10, tile(1, 'blue.png', anchor + button)));
+  const { images } = await read(1);
+  assert.deepEqual([...images.get(1).data.subarray(-3)], [0, 0, 255]);
+});
+
+test('a different message overlapping even a corner blocks the preview', async () => {
+  await show(row(10, tile(1, 'blue.png')));
+  await page.locator('img').evaluate(img => {
+    const { x, y } = img.getBoundingClientRect();
+    const other = document.createElement('div');
+    other.setAttribute('role', 'article');
+    other.style.cssText = `position:fixed;top:${y}px;left:${x}px;width:8px;height:8px;background:red;pointer-events:none`;
+    document.body.append(other);
+  });
   assert.equal((await read(0)).messages[0].previews[0].omitted, 'hidden');
-  const corner = '<div style="height:0;width:0"><div style="position:absolute;inset:0 auto auto 0;width:8px;height:8px;background:black;z-index:2"></div></div>';
-  await show(row(10, tile(1, 'blue.png', anchor + corner)));
-  assert.equal((await read(0)).messages[0].previews[0].omitted, 'hidden');
+});
+
+test('fractional mosaic rounding keeps only complete visible pixels', async () => {
+  await show(row(10, `<div style="height:47.45px;overflow:hidden">${tile(1, 'blue.png')}</div>`));
+  const { images } = await read(1);
+  assert.equal(images.get(1).info.height, 47);
+});
+
+test('a nested gallery crop is not a complete image', async () => {
+  await show(row(10, `<div style="width:40px;overflow:hidden">${tile(1, 'blue.png')}</div>`));
+  assert.equal((await read(0)).messages[0].previews[0].omitted, 'outside_view');
 });
 
 test('a hidden first copy cannot displace the visible attachment', async () => {
@@ -218,13 +240,14 @@ test('an incomplete replacement with intrinsic dimensions is unavailable', async
   }
 });
 
-test('a canvas layer must have no painted pixels over the preview', async () => {
+test('minor canvas decoration does not suppress the underlying preview', async () => {
   const anchor = '<a class="originalLink_test" style="position:absolute;inset:0;z-index:1"></a>';
   const canvas = '<canvas class="canvas_test" width="48" height="48" style="position:absolute;inset:0;pointer-events:none;z-index:2"></canvas>';
   await show(row(10, tile(1, 'blue.png', anchor + canvas)));
   await read(1);
   await page.locator('canvas').evaluate(el => el.getContext('2d').fillRect(4, 4, 5, 5));
-  assert.equal((await read(0)).messages[0].previews[0].omitted, 'hidden');
+  const { images } = await read(1);
+  assert.deepEqual([...images.get(1).data.subarray(-3)], [0, 0, 255]);
 });
 
 test('a crowded gallery spends the cap newest first, in attachment order', async () => {

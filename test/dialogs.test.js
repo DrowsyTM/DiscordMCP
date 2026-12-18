@@ -134,6 +134,9 @@ test('search stays text-only; opening a hit gives its gallery priority over newe
     <main><div role="group"><ol data-list-id="chat-messages">
       ${[991, 992, 993].map(id => `<li id="chat-messages-${channelId}-${id}"><div role="article">${gallery(id)}</div></li>`).join('')}
       <script>
+        // A pending attachment in a neighboring post must not hold up the hit.
+        const pending = document.querySelector('#chat-messages-${channelId}-992 img');
+        pending.removeAttribute('src');
         const hit = document.querySelector('#chat-messages-${channelId}-991');
         document.querySelector('section [role=button]').onclick = () => {
           const flash = document.createElement('span');
@@ -152,7 +155,8 @@ test('search stays text-only; opening a hit gives its gallery priority over newe
   assert.deepEqual(opened.content.map(block => block.type), ['text', 'image', 'image', 'image']);
   const [hit, middle, newest] = JSON.parse(opened.content[0].text).messages;
   assert.deepEqual(hit.previews.map(p => [p.position, p.block_index]), [[1, 1], [2, 2]]);
-  assert.equal(middle.previews[0].omitted, 'budget');
+  assert.equal(middle.previews[0].omitted, 'unavailable');
+  assert.equal(middle.previews[1].omitted, 'budget');
   assert.equal(newest.previews[0].block_index, 3);
   assert.equal(newest.previews[1].omitted, 'budget');
 });
