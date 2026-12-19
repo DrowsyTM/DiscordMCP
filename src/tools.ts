@@ -4,7 +4,7 @@ import type { Page } from 'playwright-core';
 import { z } from 'zod';
 import { withDialogs } from './dialogs.ts';
 import { listChannels, listServers } from './navigation.ts';
-import { openResult, readChannel, scrollChannel, searchServer } from './messages.ts';
+import { forgetJump, openResult, readChannel, scrollChannel, searchServer } from './messages.ts';
 
 const id = z.string().regex(/^\d{1,20}$/, 'Expected a numeric Discord ID as a string');
 const guild = { server_id: id };
@@ -42,6 +42,7 @@ export function createServer(withPage: <T>(run: (page: Page) => Promise<T>) => P
         return await withPage(async page => {
           if (new URL(page.url()).origin !== 'https://discord.com') throw Error('Discord Web is not open. Reconnect the MCP.');
           signal.throwIfAborted();
+          if (name !== 'open_result') await forgetJump(page);
           const { images = [], ...result } = await withDialogs(page, () => action(page, args, signal));
           return { content: [{ type: 'text' as const, text: JSON.stringify(result) }, ...images] };
         });
@@ -83,6 +84,7 @@ export function createServer(withPage: <T>(run: (page: Page) => Promise<T>) => P
     jump, async (page, args, signal) => {
       const lastSearch = searches.get(page);
       if (lastSearch?.server !== args.server_id || !lastSearch.ids.has(args.message_id)) {
+        await forgetJump(page);
         throw Error('Run search_server again and select a message from its results.');
       }
       return openResult(page, args, signal);

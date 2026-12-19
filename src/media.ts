@@ -199,7 +199,8 @@ async function sample(page: Page, state: JSHandle<MediaState>, item: Capture, de
 }
 
 export async function readConversation(
-  page: Page, list: Locator, channelId: string, options: ConversationOptions, reader: typeof readMessages
+  page: Page, list: Locator, channelId: string, options: ConversationOptions, reader: typeof readMessages,
+  onSettled?: () => Promise<void>
 ) {
   const { around } = options;
   const state = await list.evaluateHandle(timelineMedia, channelId);
@@ -208,15 +209,19 @@ export async function readConversation(
   try {
     // Read labels and bind tile identities in one synchronous DOM snapshot.
     messages = await list.evaluate(reader, { ...options, channelId, mediaState: state });
-    if (!await state.evaluate(s => s.count)) return { messages, images: [] };
+    if (!await state.evaluate(s => s.count)) {
+      await onSettled?.();
+      return { messages, images: [] };
+    }
     const posts = new Map(messages.map(m => [m.id, m]));
     // Only the jump animation needs a longer wait; don't wait on nearby posts.
     const settleBy = performance.now() + (around ? 2500 : 400);
     // The target can already be present before Discord paints the jump.
-    if (around) await delay(100);
+    if (around && !options.repeat) await delay(100);
     while (performance.now() < settleBy && await state.evaluate((s, hit) => s.settling(hit), around)) {
       await delay(50);
     }
+    await onSettled?.();
     const items = await state.evaluate(s => s.bind());
     const start = performance.now();
     function appendPreview(index: number) {

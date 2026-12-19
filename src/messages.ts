@@ -1,10 +1,10 @@
 import { visibleDialogs } from './dialogs.ts';
 import { channelSelectors, selectChannel, selectServer } from './navigation.ts';
 import { readConversation, type MediaState, type Preview } from './media.ts';
-import type { Page } from 'playwright-core';
+import type { Frame, JSHandle, Page } from 'playwright-core';
 import type { ChannelArgs, OpenResultArgs, ScrollArgs, SearchArgs } from './tools.ts';
 
-export type ConversationOptions = { around?: string; radius?: number };
+export type ConversationOptions = { around?: string; radius?: number; repeat?: boolean };
 type ReadOptions = ConversationOptions & {
   channelId?: string;
   search?: boolean;
@@ -111,11 +111,13 @@ async function activeChannel(page: Page, serverId: string) {
   return selection;
 }
 
-async function conversation(page: Page, serverId: string, channelId: string, options: ConversationOptions = {}) {
+async function conversation(
+  page: Page, serverId: string, channelId: string, options: ConversationOptions = {}, onSettled?: () => Promise<void>
+) {
   const list = page.locator(timeline);
   const row = options.around ? `#chat-messages-${channelId}-${options.around}` : `li[id^="chat-messages-${channelId}-"]`;
   await list.locator(row).first().waitFor({ state: 'attached' });
-  const { messages, images } = await readConversation(page, list, channelId, options, readMessages);
+  const { messages, images } = await readConversation(page, list, channelId, options, readMessages, onSettled);
   if (await activeChannel(page, serverId) !== channelId) throw Error('Discord changed channels while reading.');
   return { server_id: serverId, channel_id: channelId, messages, images };
 }
@@ -207,19 +209,131 @@ export async function searchServer(page: Page, { server_id, query }: SearchArgs,
   return { server_id, query, count_label: heading.split('\n')[0], messages };
 }
 
+type JumpState = {
+  position(channel: string, remember?: boolean): boolean;
+  watch: AbortController;
+};
+
+// Runs in the page. Retain identity, not detached rows, text or pixels.
+function jump(button: HTMLElement, { id, timeline, results }: { id: string; timeline: string; results: string }): JumpState {
+  const nodes = new WeakSet<Element>([button, button.querySelector(`#search-result-${id}`)!]);
+  const watch = new AbortController();
+  let bounds: number[];
+  function position(channel: string, remember = false) {
+    const hits = document.querySelectorAll(`${results} #search-result-${id}`);
+    const item = hits[0]?.closest('li[role="listitem"] > [role="button"]');
+    const rows = document.querySelectorAll(`${timeline} #chat-messages-${channel}-${id}`);
+    const row = rows[0];
+    const pane = row?.closest('[role="group"]');
+    if (watch.signal.aborted || hits.length !== 1 || !nodes.has(hits[0]) || !item || !nodes.has(item) ||
+        rows.length !== 1 || !pane || !row.checkVisibility({ visibilityProperty: true, opacityProperty: true })) return false;
+    const rect = row.getBoundingClientRect();
+    const view = pane.getBoundingClientRect();
+    if (Math.min(rect.bottom, view.bottom, innerHeight) <= Math.max(rect.top, view.top, 0) ||
+        Math.min(rect.right, view.right, innerWidth) <= Math.max(rect.left, view.left, 0)) return false;
+    const geometry = [pane.scrollTop, rect.x, rect.y, rect.width, rect.height,
+      view.x, view.y, view.width, view.height, innerWidth, innerHeight];
+    if (remember) {
+      nodes.add(row);
+      nodes.add(pane);
+      bounds = geometry;
+      // Even a scroll away and back invalidates the jump.
+      pane.addEventListener('scroll', () => watch.abort(), { signal: watch.signal });
+      return true;
+    }
+    return nodes.has(row) && nodes.has(pane) && geometry.every((value, index) => value === bounds[index]);
+  }
+  button.click();
+  return { position, watch };
+}
+
+type Jump = {
+  server: string;
+  channel: string;
+  id: string;
+  state: JSHandle<JumpState>;
+  captured: boolean;
+  onNavigate: (frame: Frame) => void;
+};
+const jumps = new WeakMap<Page, Jump>();
+
+export async function forgetJump(page: Page) {
+  const last = jumps.get(page);
+  if (!last) return;
+  jumps.delete(page);
+  page.off('framenavigated', last.onNavigate);
+  try {
+    await last.state.evaluate(s => s.watch.abort());
+  } finally {
+    await last.state.dispose();
+  }
+}
+
 export async function openResult(page: Page, { server_id, message_id, radius }: OpenResultArgs, signal: AbortSignal) {
+  signal.throwIfAborted();
   const item = page.locator(`${results} li[role="listitem"] > [role="button"]`)
     .filter({ has: page.locator(`#search-result-${message_id}`) });
-  if (!await item.count()) throw Error('The result is no longer in the search panel. Run search_server again.');
-  await item.scrollIntoViewIfNeeded();
-  await activeChannel(page, server_id);
-  signal.throwIfAborted();
-  // Activate Discord's result button itself. Hit-testing the centre of an
-  // image result can target its media viewer instead of the result.
-  await item.evaluate((button: HTMLElement) => button.click());
-  const row = page.locator(`${timeline} li[id^="chat-messages-"][id$="-${message_id}"]`);
-  await row.waitFor();
-  const channelId = (await row.getAttribute('id'))!.split('-')[2];
-  await page.locator(`nav a[aria-current="page"][href="/channels/${server_id}/${channelId}"]`).waitFor();
-  return conversation(page, server_id, channelId, { around: message_id, radius });
+  let pending: JSHandle<JumpState> | undefined;
+  let keep = false;
+  try {
+    if (!await item.count()) throw Error('The result is no longer in the search panel. Run search_server again.');
+    await item.scrollIntoViewIfNeeded();
+    const last = jumps.get(page);
+    const current = await activeChannel(page, server_id);
+    signal.throwIfAborted();
+    const options = { around: message_id, radius };
+    if (last?.server === server_id && last.channel === current && last.id === message_id) {
+      const unchanged = () => last.state.evaluate((s, channel) => s.position(channel), current);
+      if (await unchanged()) {
+        signal.throwIfAborted();
+        // A text-only jump may have returned before the highlight was painted.
+        const result = await conversation(page, server_id, current, { ...options, repeat: last.captured });
+        if (await unchanged()) {
+          signal.throwIfAborted();
+          if (result.images.length) last.captured = true;
+          keep = true;
+          return result;
+        }
+      }
+    }
+    if (last) {
+      await forgetJump(page);
+      await activeChannel(page, server_id);
+    }
+    signal.throwIfAborted();
+    // Activate Discord's result button itself. Hit-testing the centre of an
+    // image result can target its media viewer instead of the result.
+    const state = await item.evaluateHandle(jump, { id: message_id, timeline, results });
+    pending = state;
+    const row = page.locator(`${timeline} li[id^="chat-messages-"][id$="-${message_id}"]`);
+    await row.waitFor();
+    const channel = (await row.getAttribute('id'))!.split('-')[2];
+    await page.locator(`nav a[aria-current="page"][href="/channels/${server_id}/${channel}"]`).waitFor();
+    // Discord can move the timeline while painting the jump. Track its
+    // destination after that transition, but before the first screenshot.
+    const onNavigate = (frame: Frame) => {
+      if (frame !== page.mainFrame()) return;
+      page.off('framenavigated', onNavigate);
+      jumps.delete(page);
+      void state.dispose();
+    };
+    const result = await conversation(page, server_id, channel, options, async () => {
+      if (!await state.evaluate((s, id) => s.position(id, true), channel)) return;
+      page.on('framenavigated', onNavigate);
+      jumps.set(page, { server: server_id, channel, id: message_id, state, onNavigate, captured: false });
+      pending = undefined;
+    });
+    signal.throwIfAborted();
+    const saved = jumps.get(page);
+    if (saved && await state.evaluate((s, id) => s.position(id), channel)) {
+      saved.captured = result.images.length > 0;
+      keep = true;
+    }
+    return result;
+  } finally {
+    if (!keep) {
+      await pending?.dispose();
+      await forgetJump(page);
+    }
+  }
 }
