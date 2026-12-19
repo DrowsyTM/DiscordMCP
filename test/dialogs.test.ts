@@ -299,7 +299,7 @@ test('search stays text-only; opening a hit gives its gallery priority over newe
   }
 });
 
-test('a visible result is activated once, then wider reads reflect edits, attachments and blockers', async () => {
+async function searchableConversation() {
   await page.goto(`https://discord.com/channels/${serverId}/${channelId}`);
   await page.setContent(sidebar.replace('<a href', '<a aria-current="page" href') + `<title></title>
     <div role="combobox" aria-label="Search Server" aria-controls="menu" contenteditable="true"></div>
@@ -317,6 +317,46 @@ test('a visible result is activated once, then wider reads reflect edits, attach
   const search = await callTool('search_server', { server_id: serverId, query: 'example' });
   assert.equal(search.isError, undefined, search.text);
   const open = (radius: number) => callTool('open_result', { server_id: serverId, message_id: '2', radius });
+  return open;
+}
+
+test('only a complete server snapshot preserves a Jump, and reopening still checks its position', async () => {
+  const open = await searchableConversation();
+  await page.locator('[role=tree]').evaluate(tree => {
+    tree.insertAdjacentHTML('afterbegin', `
+      <button role="treeitem" aria-owns="folder-items-a" aria-expanded="true" onclick="
+        this.ariaExpanded = String(this.ariaExpanded !== 'true');
+        this.nextElementSibling.hidden = this.ariaExpanded === 'false';
+      ">Folder</button>
+      <div id="folder-items-a"><div data-dnd-name="Other">
+        <div role="treeitem" data-list-item-id="guildsnav___9" aria-selected="false">Other</div>
+      </div></div>`);
+  });
+  const list = async () => assert.equal((await callTool('list_servers')).text, JSON.stringify({
+    servers: [{ id: '9', name: 'Other' }, { id: serverId, name: 'Server' }],
+  }));
+  assert.match((await open(0)).text, /Opened/);
+  await list();
+  assert.match((await open(0)).text, /Opened/);
+  assert.equal(await page.title(), 'J');
+
+  await list();
+  await page.locator('main').evaluate(el => { el.style.paddingTop = '8px'; });
+  assert.match((await open(0)).text, /Opened/);
+  assert.equal(await page.title(), 'JJ');
+
+  const folder = page.locator('[aria-owns="folder-items-a"]');
+  await folder.click();
+  assert.match((await open(0)).text, /Opened/);
+  const before = await page.title();
+  await list();
+  assert.equal(await folder.getAttribute('aria-expanded'), 'false');
+  assert.match((await open(0)).text, /Opened/);
+  assert.equal(await page.title(), before + 'J');
+});
+
+test('a visible result is activated once, then wider reads reflect edits, attachments and blockers', async () => {
+  const open = await searchableConversation();
   const read = () => callTool('read_channel', { server_id: serverId, channel_id: channelId });
   assert.match((await open(0)).text, /Opened/);
   assert.match((await read()).text, /Opened/);

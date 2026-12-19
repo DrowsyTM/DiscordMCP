@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { after, before, test, type TestContext } from 'node:test';
 import { chromium, type Browser } from 'playwright-core';
-import { listChannels, listServers } from '../src/navigation.ts';
+import { listChannels, listServers, readServerSnapshot } from '../src/navigation.ts';
 
 let browser: Browser;
 
@@ -57,6 +57,43 @@ test('a listed server opens only its folder; a moved server is selected by live 
   await listChannels(page, { server_id: '2' }, signal);
   assert.equal(await page.locator('#channels a').getAttribute('href'), '/channels/2/10');
   assert.equal(await page.locator('[aria-expanded="true"]').getAttribute('aria-owns'), 'folder-items-0');
+});
+
+test('a fully mounted snapshot keeps rail order and hints when the folders later close', async t => {
+  const page = await sidebar(t);
+  await page.route('**/*', route => route.fulfill({ contentType: 'text/html', body: rail('9', '2') }));
+  await page.goto('https://discord.com/channels/@me');
+  const toggleBoth = () => page.evaluate(() => document.querySelectorAll('button').forEach(button => button.click()));
+  await toggleBoth();
+  const snapshot = await readServerSnapshot(page);
+  assert.equal(snapshot, JSON.stringify({ servers: [{ id: '9', name: 'Same name' }, { id: '2', name: 'Same name' }] }));
+  await toggleBoth();
+  assert.equal(await readServerSnapshot(page), null);
+  await page.locator('button').first().evaluate(button => button.addEventListener('click', () => button.textContent = 'Touched'));
+  await listChannels(page, { server_id: '2' }, signal);
+  assert.equal(await page.locator('button').first().textContent(), 'Folder 0');
+  assert.equal(await page.locator('#channels a').getAttribute('href'), '/channels/2/10');
+});
+
+test('a Home-only rail or an expanded folder missing its guilds cannot provide a snapshot', async t => {
+  const page = await sidebar(t);
+  await page.route('**/*', route => route.fulfill({ contentType: 'text/html', body: `
+    <div role="tree" data-list-id="guildsnav"><div data-dnd-name="Home">
+      <div role="treeitem" data-list-item-id="guildsnav___home" aria-selected="true">Home</div>
+    </div></div>` }));
+  await page.goto('https://discord.com/channels/@me');
+  assert.equal(await readServerSnapshot(page), null);
+  assert.deepEqual(await listServers(page), []);
+  await page.setContent(rail('1', '2'));
+  await page.evaluate(() => {
+    const [first, last] = document.querySelectorAll('button');
+    first.click();
+    last.ariaExpanded = 'true';
+  });
+  assert.equal(await readServerSnapshot(page), null);
+  const pending = listServers(page);
+  await page.locator('button').last().click();
+  assert.deepEqual(await pending, [{ id: '1', name: 'Same name' }, { id: '2', name: 'Same name' }]);
 });
 
 test('an unhinted hit in the first microtask leaves later folders untouched', async t => {
@@ -161,9 +198,9 @@ test('an empty dialog container does not prevent folder discovery', async t => {
   assert.equal(await page.locator('#channels a').getAttribute('href'), '/channels/1/10');
 });
 
-test('a folder mounted during expansion participates in lookup and is restored on a miss', async t => {
+test('a folder mounted during expansion participates in listing and lookup and is restored on a miss', async t => {
   const page = await sidebar(t);
-  for (const id of ['3', '4']) {
+  for (const id of [null, '3', '4']) {
     await page.setContent(rail('1', '2'));
     await page.locator('button').first().evaluate(button => {
       button.addEventListener('click', () => {
@@ -175,6 +212,11 @@ test('a folder mounted during expansion participates in lookup and is restored o
         tree.insertAdjacentHTML('beforeend', html);
       }, { once: true });
     });
+    if (id === null) {
+      assert.deepEqual((await listServers(page)).map(server => server.id), ['1', '2', '3']);
+      assert.equal(await page.locator('[aria-expanded=true]').count(), 0);
+      continue;
+    }
     const lookup = listChannels(page, { server_id: id }, signal);
     if (id === '3') {
       await lookup;

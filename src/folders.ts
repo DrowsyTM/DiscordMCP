@@ -1,5 +1,5 @@
 import type { JSHandle, Page } from 'playwright-core';
-import { visibleDialogs } from './dialogs.ts';
+import { unobstructed, visibleDialogs } from './dialogs.ts';
 
 export const guildTree = '[role="tree"][data-list-id="guildsnav"]';
 export const guild = '[data-dnd-name] > div[role="treeitem"][data-list-item-id^="guildsnav___"][aria-selected]:not([aria-expanded])';
@@ -29,9 +29,9 @@ async function closedFolders(page: Page, target?: string, signal?: AbortSignal) 
   return readResult(result);
 }
 
-type Search = { target: string; signal: AbortSignal; opened: string[] };
+type Expansion = { target?: string; signal?: AbortSignal; opened: string[] };
 
-async function setExpanded(page: Page, groups: string[], expanded: boolean, search?: Search) {
+async function setExpanded(page: Page, groups: string[], expanded: boolean, search?: Expansion) {
   const signal = search?.signal;
   let start = 0;
   let retried = -1;
@@ -142,27 +142,81 @@ export async function discover(page: Page, serverId: string, signal: AbortSignal
   }
 }
 
+const rail = { guildTree, guild, folder };
+export type RailServer = { id: string; name: string; group?: string };
+
+// Readiness and extraction must see the same render. An expanded toggle
+// can precede its contents, and Home can precede every numeric guild.
+function readRail({ guildTree, guild, folder, expected }: typeof rail & { expected?: { opened: string[]; total: number } }) {
+  const trees = document.querySelectorAll(guildTree);
+  if (trees.length !== 1) return;
+  const tree = trees[0];
+  if (!expected && (location.origin !== 'https://discord.com' || !location.pathname.startsWith('/channels/') ||
+      !tree.querySelector('[role="treeitem"]')?.checkVisibility({ visibilityProperty: true }) || !unobstructed())) return;
+
+  if (tree.ariaBusy === 'true' || tree.querySelector('[aria-busy="true"], [aria-owns^="folder-items-"]:not([aria-expanded])')) return;
+  const mounted = new Map<string, boolean>();
+  const more: string[] = [];
+  for (const toggle of tree.querySelectorAll(folder)) {
+    const group = toggle.getAttribute('aria-owns')!;
+    if (mounted.has(group)) return;
+    if (toggle.ariaExpanded !== 'true') {
+      if (!expected || toggle.ariaExpanded !== 'false' || expected.opened.includes(group)) return;
+      more.push(group);
+    }
+    mounted.set(group, false);
+  }
+  if (expected && (mounted.size < expected.total || expected.opened.some(group => !mounted.has(group)))) return;
+  if (more.length) return { more };
+
+  const servers: RailServer[] = [];
+  const ids = new Set<string>();
+  for (const item of tree.querySelectorAll<HTMLElement>(guild)) {
+    const id = /^guildsnav___(\d+)$/.exec(item.dataset.listItemId!)?.[1];
+    if (!id) continue;
+    if (ids.has(id)) return;
+    ids.add(id);
+    const name = item.parentElement?.dataset.dndName;
+    if (!name) {
+      if (!expected) return;
+      throw new Error(`Missing sidebar name for server ${id}.`);
+    }
+    const group = item.closest('[id^="folder-items-"]')?.id;
+    if (group) {
+      if (!mounted.has(group)) return;
+      mounted.set(group, true);
+    }
+    servers.push(group ? { id, name, group } : { id, name });
+  }
+  for (const ready of mounted.values()) if (!ready) return;
+  // Only the ordinary path can report an empty joined list on a Home-only rail.
+  if (servers.length || (expected && tree.querySelector(guild))) return servers;
+}
+
+// Playwright serializes only the evaluated function, not its imports.
+const evaluateRail = new Function('input', `"use strict";
+  ${unobstructed}
+  return (${readRail})(input);
+`) as typeof readRail;
+
+export async function expandedServers(page: Page) {
+  const result = await page.evaluate(evaluateRail, rail);
+  if (Array.isArray(result)) return result;
+}
+
 export async function enumerateServers(page: Page) {
-  const { closed } = await closedFolders(page);
+  const { closed, total } = await closedFolders(page);
+  const opened: string[] = [];
   try {
-    await setExpanded(page, closed, true);
-    // Check readiness and collect in the same render, in rail order.
-    const result = await page.waitForFunction(({ guildTree, guild, closed }) => {
-      const tree = document.querySelector(guildTree);
-      if (!tree || closed.some(group => !tree.querySelector(`[id="${CSS.escape(group)}"] ${guild}`))) return;
-      const servers = [];
-      for (const item of tree.querySelectorAll<HTMLElement>(guild)) {
-        const id = /^guildsnav___(\d+)$/.exec(item.dataset.listItemId!)?.[1];
-        if (!id) continue;
-        const name = item.parentElement?.dataset.dndName;
-        if (!name) throw new Error(`Missing sidebar name for server ${id}.`);
-        const group = item.closest('[id^="folder-items-"]')?.id;
-        servers.push(group ? { id, name, group } : { id, name });
-      }
-      return servers;
-    }, { guildTree, guild, closed });
-    return await readResult(result);
+    let groups = closed;
+    for (;;) {
+      await setExpanded(page, groups, true, { opened });
+      const result = await page.waitForFunction(evaluateRail, { ...rail, expected: { opened, total } });
+      const next = await readResult(result);
+      if (Array.isArray(next)) return next;
+      groups = next.more;
+    }
   } finally {
-    await setExpanded(page, closed, false);
+    await setExpanded(page, opened, false);
   }
 }

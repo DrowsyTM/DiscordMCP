@@ -2,7 +2,7 @@ import { McpServer, z } from './sdk.js';
 import type { ImageContent } from '@modelcontextprotocol/sdk/types.js';
 import type { Page } from 'playwright-core';
 import { withDialogs } from './dialogs.ts';
-import { listChannels, listServers } from './navigation.ts';
+import { listChannels, listServers, readServerSnapshot } from './navigation.ts';
 import { conversation, forgetJump, openResult, readChannel, readRememberedResult, scrollChannel, searchServer } from './messages.ts';
 import { stepNewer } from './step.ts';
 import { readCurrentView } from './snapshot.ts';
@@ -89,7 +89,7 @@ export function createServer(
   }
 
   tool('list_servers', 'List joined Discord servers by name and ID, including folders. Does not read conversations.', z.strictObject({}),
-    async page => ({ servers: await listServers(page) }));
+    async page => ({ servers: await listServers(page) }), readServerSnapshot);
   tool('list_channels', 'List visible channels and collapsed categories in one server. Set expand_categories to open the categories in the sidebar. Only readable channels support read_channel.',
     channels, listChannels, readCurrentView);
   tool('read_channel', 'Open a text or announcement channel and read visible messages with up to three inline image or GIF previews. Opening a channel can mark it read.',

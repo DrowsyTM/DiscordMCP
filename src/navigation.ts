@@ -1,5 +1,5 @@
 import type { Page } from 'playwright-core';
-import { discover, enumerateServers, guild, guildTree } from './folders.ts';
+import { discover, enumerateServers, expandedServers, guild, guildTree, type RailServer } from './folders.ts';
 import type { ListChannelsArgs } from './tools.ts';
 
 const sidebar = 'nav[aria-label$=" (server)"] #channels';
@@ -10,14 +10,22 @@ const category = '[aria-expanded][aria-label$=" (category)"]';
 export const channelSelectors = { guildTree, guild, sidebar, readable, category };
 const folderHints = new WeakMap<Page, Map<string, string>>();
 
-export async function listServers(page: Page) {
-  const servers = await enumerateServers(page);
+function rememberFolders(page: Page, servers: RailServer[]) {
   const hints = new Map<string, string>();
   folderHints.set(page, hints);
   return servers.map(({ id, name, group }) => {
     if (group) hints.set(id, group);
     return { id, name };
   });
+}
+
+export async function listServers(page: Page) {
+  return rememberFolders(page, await enumerateServers(page));
+}
+
+export async function readServerSnapshot(page: Page) {
+  const servers = await expandedServers(page);
+  return servers ? JSON.stringify({ servers: rememberFolders(page, servers) }) : null;
 }
 
 export async function selectServer(page: Page, serverId: string, signal: AbortSignal) {
