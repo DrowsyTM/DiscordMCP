@@ -320,6 +320,15 @@ test('a visible result is activated once, then wider reads reflect edits, attach
   const read = () => callTool('read_channel', { server_id: serverId, channel_id: channelId });
   assert.match((await open(0)).text, /Opened/);
   assert.match((await read()).text, /Opened/);
+  assert.match((await callTool('list_channels', { server_id: serverId })).text, /chat/);
+  assert.match((await open(0)).text, /Opened/);
+  assert.equal(await page.title(), 'J');
+  for (const direction of ['newer', 'older']) {
+    const boundary = await callTool('scroll_channel', { server_id: serverId, channel_id: channelId, direction });
+    assert.match(boundary.text, /Opened/);
+    assert.match((await open(0)).text, /Opened/);
+    assert.equal(await page.title(), 'J');
+  }
   await page.locator('#message-content-1').evaluate(el => { el.textContent = 'Edited'; });
   assert.match((await open(3)).text, /Edited/);
   assert.equal(await page.title(), 'J');
@@ -386,4 +395,13 @@ test('a visible result is activated once, then wider reads reflect edits, attach
   assert.match((await read()).text, /Opened/);
   assert.match((await open(0)).text, /Opened/);
   assert.equal(await page.title(), 'JJJJJ');
+
+  // Even if the same result survives a sidebar action, this was not a snapshot.
+  await page.locator('#channels').evaluate(el => el.insertAdjacentHTML('beforeend',
+    `<div role="button" aria-label="More (category)" aria-expanded="false" onclick="this.ariaExpanded='true'">More</div>`));
+  const expanded = await callTool('list_channels', { server_id: serverId, expand_categories: true });
+  assert.equal(expanded.isError, undefined, expanded.text);
+  assert.equal(await page.locator('[aria-label="More (category)"]').getAttribute('aria-expanded'), 'true');
+  assert.match((await open(0)).text, /Opened/);
+  assert.equal(await page.title(), 'JJJJJJ');
 });

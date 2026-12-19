@@ -47,15 +47,18 @@ export function createServer(
       let reading: Page | undefined;
       try {
         return await withPage(async page => {
-          const canSnapshot = snapshot && page.url().startsWith('https://discord.com/channels/');
-          if (name === 'read_channel' && canSnapshot) reading = page;
-          else if (name !== 'open_result') await forgetJump(page);
+          reading = page;
           signal.throwIfAborted();
           // Only a complete, read-only snapshot can skip navigation and dialog handling.
-          if (canSnapshot) {
+          if (snapshot && page.url().startsWith('https://discord.com/channels/')) {
             const text = await snapshot(page, args);
             signal.throwIfAborted();
             if (text !== null) return { content: [{ type: 'text' as const, text }] };
+            // A sidebar or scroll miss may navigate, expand categories or move the pane.
+            // read_channel already checked the scope and may just need a screenshot.
+            if (name !== 'open_result' && name !== 'read_channel') await forgetJump(page);
+          } else if (name !== 'open_result') {
+            await forgetJump(page);
           }
           await openDiscord?.(page);
           if (new URL(page.url()).origin !== 'https://discord.com') throw Error('Discord Web is not open. Reconnect the MCP.');
