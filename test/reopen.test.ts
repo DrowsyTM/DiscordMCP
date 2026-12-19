@@ -62,6 +62,28 @@ test('widening a settled jump rereads edited text and waits for fresh media with
   assert.equal(await page.title(), '1');
 });
 
+test('rereading a photo leaves the search panel alone until another Jump is needed', async () => {
+  await show(`<div id="message-accessories-1"><div class="imageWrapper_test">
+    <img src="https://media.discordapp.net/attachments/222/1/photo.png"></div></div>`);
+  const panel = page.locator('#search-results');
+  await panel.evaluate(list => {
+    list.style.cssText = 'height:60px;overflow:auto';
+    list.lastElementChild!.setAttribute('style', 'margin-top:300px');
+  });
+  const first = await open();
+  await panel.evaluate(list => { list.scrollTop = list.scrollHeight; });
+  const away = await panel.evaluate(list => list.scrollTop);
+  assert.ok(away > 60);
+  const repeat = await open();
+  assert.deepEqual(repeat.images, first.images);
+  assert.equal(await panel.evaluate(list => list.scrollTop), away);
+  assert.equal(await page.title(), '1');
+  await page.locator('#search-result-1').evaluate(hit => hit.replaceWith(hit.cloneNode(true)));
+  assert.equal((await open()).images.length, 1);
+  assert.ok(await panel.evaluate(list => list.scrollTop) < 60);
+  assert.equal(await page.title(), '11');
+});
+
 test('replaced nodes, moved rows, scrolling back and selecting another hit require new jumps', async () => {
   await show();
   await open();

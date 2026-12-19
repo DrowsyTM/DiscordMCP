@@ -382,7 +382,6 @@ export async function openResult(page: Page, { server_id, message_id, radius }: 
       return rect.top >= view.top && rect.bottom <= view.bottom && r.top >= 0 && r.bottom <= innerHeight &&
         button.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
     }, { current, message_id, timeline });
-    if (!visibleText) await item.scrollIntoViewIfNeeded();
     signal.throwIfAborted();
     const options = { around: message_id, radius };
     if (last?.server === server_id && last.channel === current && last.id === message_id) {
@@ -399,6 +398,9 @@ export async function openResult(page: Page, { server_id, message_id, radius }: 
         }
       }
     }
+    // A validated reread uses the conversation, not the search panel.
+    signal.throwIfAborted();
+    if (!visibleText) await item.scrollIntoViewIfNeeded();
     if (last) {
       await forgetJump(page);
       await activeChannel(page, server_id);
