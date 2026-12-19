@@ -287,7 +287,7 @@ type Jump = {
 };
 const jumps = new WeakMap<Page, Jump>();
 
-type JumpView = OpenResultArgs & { channel: string; timeline: string; fresh: boolean };
+type JumpView = OpenResultArgs & { channel: string; timeline: string; fresh: 'text' | 'photo' | false };
 
 // Runs in Chromium. A fresh click may have changed the channel, rows or
 // media; a miss here resumes the same Jump, never activates the result again.
@@ -310,15 +310,16 @@ async function jumpView(state: JumpState, input: JumpView): Promise<Message[] | 
   if (!list.querySelector(`#chat-messages-${channel}-${around}`)) return null;
   const messages = readMessages(list, { ...options, mediaState });
   if (!messages.length) return null;
-  if (fresh) return !mediaState.count && state.position(channel, true) ? messages : null;
-  if (!mediaState.count) return messages;
+  if (fresh === 'text') return !mediaState.count && state.position(channel, true) ? messages : null;
+  if (!mediaState.count) return fresh ? null : messages;
 
   const posts = new Map(messages.map(message => [message.id, message]));
-  if (mediaState.settling(around)) {
+  if (fresh || mediaState.settling(around)) {
     const omissions = await mediaState.clippedJump(around, 500);
     if (!omissions || !current()) return null;
     const latest = readMessages(list, options);
     if (JSON.stringify(latest) !== JSON.stringify(messages)) return null;
+    if (fresh && !state.position(channel, true)) return null;
     for (const { id, position, omitted } of omissions) (posts.get(id)!.previews ??= []).push({ position, omitted });
   } else {
     // The initial text read can precede the first paint of a delayed Jump.
@@ -343,7 +344,8 @@ const evaluateJump = new Function('state', 'input', `"use strict";
 export async function readRememberedResult(page: Page, args: OpenResultArgs) {
   const last = jumps.get(page);
   if (!last || last.server !== args.server_id || last.id !== args.message_id) return null;
-  const messages = await last.state.evaluate(evaluateJump, { ...args, channel: last.channel, timeline, fresh: false });
+  const input: JumpView = { ...args, channel: last.channel, timeline, fresh: false };
+  const messages = await last.state.evaluate(evaluateJump, input);
   if (!messages || jumps.get(page) !== last) return null;
   return JSON.stringify({ server_id: args.server_id, channel_id: last.channel, messages });
 }
@@ -417,8 +419,9 @@ export async function openResult(page: Page, { server_id, message_id, radius }: 
       jumps.set(page, { server: server_id, channel, id: message_id, state, onNavigate, captured: false });
       pending = undefined;
     };
-    if (visibleText) {
-      const messages = await state.evaluate(evaluateJump, { server_id, channel: current, message_id, radius, timeline, fresh: true });
+    if (radius === 0) {
+      const input: JumpView = { server_id, channel: current, message_id, radius, timeline, fresh: visibleText ? 'text' : 'photo' };
+      const messages = await state.evaluate(evaluateJump, input);
       signal.throwIfAborted();
       if (messages) {
         remember(current);

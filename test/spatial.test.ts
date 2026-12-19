@@ -95,6 +95,80 @@ test('widening a text hit returns clipped neighbors while the highlight is still
   ]);
 });
 
+async function photoHit(width: number) {
+  await show();
+  await page.evaluate(width => {
+    const row = document.querySelector('#chat-messages-222-2')!;
+    const tile = document.querySelector('#message-accessories-1')!.lastElementChild!;
+    tile.setAttribute('style', `width:${width}px;overflow:hidden`);
+    const area = document.createElement('div');
+    area.id = 'message-accessories-2';
+    area.append(tile);
+    row.querySelector('#message-content-2')!.replaceWith(area);
+    row.insertAdjacentHTML('afterend', '<li id="chat-messages-222-3" style="height:140px">Next</li>');
+    document.querySelector('[role=button]')!.setAttribute('onclick', `
+      document.title+='!';
+      document.querySelector('[role=group]').scrollTop=130;
+      const flash=document.querySelector('.flashOverlay_test');
+      flash.animate([{opacity:1},{opacity:0}],1500).onfinish=()=>flash.remove()`);
+    document.title = '';
+  }, width);
+}
+
+test('a photo cut off by the scrolling pane must wait for its destination', async t => {
+  await photoHit(16);
+  await page.evaluate(() => { document.querySelector('[role=group]')!.scrollTop = 70; });
+  const list = page.locator('ol');
+  const state = await list.evaluateHandle(timelineMedia, '222');
+  t.after(() => state.dispose());
+  await list.evaluate(readMessages, { channelId: '222', around: '2', radius: 0, mediaState: state });
+  assert.equal(await state.evaluate(s => s.clippedJump('2', 500)), undefined);
+});
+
+test('a tile cropped inside the highlighted photo row can return before the highlight ends', async () => {
+  await photoHit(10);
+  const result = await openResult(page, { server_id: '111', message_id: '2', radius: 0 }, new AbortController().signal);
+  assert.deepEqual(result.messages[0].previews, [{ position: 1, omitted: 'outside_view' }]);
+  assert.equal(result.images.length, 0);
+  assert.equal(await page.locator('.flashOverlay_test').count(), 1);
+  assert.equal(await page.title(), '!');
+});
+
+test('a faded highlight before the active one cannot release a tinted photo', async () => {
+  await photoHit(16);
+  await page.locator('[role=button]').evaluate(button => button.addEventListener('click', () => {
+    document.querySelector('ol')!.insertAdjacentHTML('afterbegin', '<div class="flashOverlay_old" style="opacity:0"></div>');
+  }));
+  const result = await openResult(page, { server_id: '111', message_id: '2', radius: 0 }, new AbortController().signal);
+  const pixels = await sharp(Buffer.from(result.images[0].data, 'base64')).removeAlpha().raw().toBuffer();
+  assert.deepEqual(pixels, Buffer.alloc(16 * 16 * 3, Buffer.from([0, 0, 255])));
+  assert.equal(await page.title(), '!');
+});
+
+test('a tile that expands during the jump returns the settled, untinted image without a second click', async () => {
+  await photoHit(10);
+  await page.evaluate(() => {
+    const flash = document.querySelector<HTMLElement>('.flashOverlay_test')!;
+    const visible = flash.checkVisibility.bind(flash);
+    flash.checkVisibility = options => {
+      flash.checkVisibility = visible;
+      const wrapper = document.querySelector<HTMLElement>('#message-accessories-2 span')!;
+      function expand(width: number) {
+        wrapper.style.width = `${width}px`;
+        if (width === 16) flash.remove();
+        else requestAnimationFrame(() => expand(width + 1));
+      }
+      requestAnimationFrame(() => expand(11));
+      return visible(options);
+    };
+  });
+  const result = await openResult(page, { server_id: '111', message_id: '2', radius: 0 }, new AbortController().signal);
+  assert.equal(await page.title(), '!');
+  assert.deepEqual(result.messages[0].previews, [{ position: 1, block_index: 1, kind: 'image', frame_count: 1 }]);
+  const pixels = await sharp(Buffer.from(result.images[0].data, 'base64')).removeAlpha().raw().toBuffer();
+  assert.deepEqual(pixels, Buffer.alloc(16 * 16 * 3, Buffer.from([0, 0, 255])));
+});
+
 test('a sibling highlight identifies only the row whose bounds it covers exactly', async t => {
   const state = await discover();
   t.after(() => state.dispose());

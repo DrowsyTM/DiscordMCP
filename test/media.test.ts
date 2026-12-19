@@ -182,6 +182,54 @@ test('fractional mosaic rounding keeps only complete visible pixels', async () =
   assert.equal(images.get(1)?.info.height, 47);
 });
 
+const photo = tile(1, 'blue.png').replace('<img', '<img style="width:390px;height:266px"');
+
+test('a photo clip excludes the surrounding page, including after a document scroll', async () => {
+  await show(row(10, photo), '<div style="height:120px"></div><style>body{height:1200px}</style>');
+  const blue = Buffer.alloc(390 * 266 * 3, Buffer.from([0, 0, 255]));
+  for (const top of [0, 90]) {
+    await page.evaluate(y => scrollTo(0, y), top);
+    const { images } = await read(1);
+    assert.equal(await page.evaluate(() => scrollY), top);
+    const image = images.get(1)!;
+    assert.deepEqual([image.info.width, image.info.height], [390, 266]);
+    assert.ok(image.data.equals(blue));
+  }
+});
+
+async function captureSession(t: TestContext) {
+  await show(row(10, photo));
+  const session = await page.context().newCDPSession(page);
+  t.mock.method(page.context(), 'newCDPSession', async () => session, { times: 1 });
+  return session;
+}
+
+test('a photo concealed as Chromium returns its pixels is not released', async t => {
+  const session = await captureSession(t);
+  const send = session.send.bind(session);
+  t.mock.method(session, 'send', async (...args: Parameters<typeof send>) => {
+    const result = await send(...args);
+    await page.locator('img').evaluate(img => { img.style.visibility = 'hidden'; });
+    return result;
+  });
+  assert.deepEqual((await read(0)).messages[0].previews, [{ position: 1, omitted: 'hidden' }]);
+});
+
+test('an oversized Chromium response cannot include adjacent pixels', async t => {
+  const session = await captureSession(t);
+  const send = session.send.bind(session);
+  t.mock.method(session, 'send', () => send('Page.captureScreenshot', {
+    clip: { x: 0, y: 0, width: 391, height: 266, scale: 1 }
+  }));
+  assert.deepEqual((await read(0)).messages[0].previews, [{ position: 1, omitted: 'unavailable' }]);
+});
+
+test('a stalled Chromium capture cannot hold the read open', { timeout: 3000 }, async t => {
+  const session = await captureSession(t);
+  t.mock.method(session, 'send', () => new Promise<never>(() => {}));
+  assert.deepEqual((await read(0)).messages[0].previews, [{ position: 1, omitted: 'unavailable' }]);
+});
+
 test('a nested gallery crop is not a complete image', async () => {
   await show(row(10, `<div style="width:40px;overflow:hidden">${tile(1, 'blue.png')}</div>`));
   assert.equal((await read(0)).messages[0].previews?.[0].omitted, 'outside_view');

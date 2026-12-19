@@ -99,7 +99,8 @@ export function timelineMedia(list: Element, channelId: string) {
       !el.checkVisibility({ visibilityProperty: true, opacityProperty: true });
   }
 
-  function visibleClip(el: Element, rect: DOMRect) {
+  type Geometry = (Element | number | string | boolean | undefined)[];
+  function visibleClip(el: Element, rect: DOMRect, geometry?: Geometry) {
     let { left, top, right, bottom } = rect;
     for (let parent = el.parentElement; parent; parent = parent.parentElement) {
       const { overflowX, overflowY } = getComputedStyle(parent);
@@ -114,6 +115,8 @@ export function timelineMedia(list: Element, channelId: string) {
       }
       if (parent === pane) break;
     }
+    // A mosaic can expand without moving its image or the enclosing row.
+    geometry?.push(left, top, right, bottom);
     // Discord rounds mosaic cells independently of the image inside them.
     if (rect.width - (right - left) >= 1 || rect.height - (bottom - top) >= 1) return null;
     const x = Math.ceil(left), y = Math.ceil(top);
@@ -152,8 +155,19 @@ export function timelineMedia(list: Element, channelId: string) {
     if (covered(tiles[index], media, rect)) return { omitted: 'hidden' };
     return { clip, paused: media instanceof HTMLVideoElement && media.paused };
   }
+  // Discord retains faded highlights on previous hits in the same list.
+  function activeFlash(target?: DOMRect) {
+    for (const flash of list.querySelectorAll('[class*="flashOverlay_"]')) {
+      if (concealed(flash)) continue;
+      if (!target) return flash;
+      const rect = flash.getBoundingClientRect();
+      if (rect.x === target.x && rect.y === target.y &&
+          rect.width === target.width && rect.height === target.height) return flash;
+    }
+  }
+
   function settling(around?: string) {
-    if (around && list.querySelector('[class*="flashOverlay_"]')?.checkVisibility({ opacityProperty: true })) return true;
+    if (around && activeFlash()) return true;
     let visible = 0;
     for (const { id, tile } of tiles) {
       if (around && id !== around) break;
@@ -169,19 +183,26 @@ export function timelineMedia(list: Element, channelId: string) {
     return false;
   }
 
-  // A fresh Jump can paint over the previous scroll position. Only a flash
-  // on the fully visible text hit at the bottom identifies this destination.
+  // A fully visible photo row can be cropped by its own tiles. Scrolling
+  // cannot reveal those pixels. Neighbors of a text hit are different: only
+  // the last row at the bottom proves that the Jump won't reveal them.
   function clippedGeometry(hit: string) {
-    if (!pane?.isConnected || !pane.contains(list) || Math.abs(pane.scrollHeight - pane.clientHeight - pane.scrollTop) > 1) return;
-    const rows = list.querySelectorAll('li[id^="chat-messages-"]');
-    const row = rows[rows.length - 1];
+    if (!pane?.isConnected || !pane.contains(list)) return;
+    const photo = tiles[0]?.id === hit;
+    let row: Element;
+    if (photo) {
+      row = tiles[0].row;
+    } else {
+      const rows = list.querySelectorAll('li[id^="chat-messages-"]');
+      row = rows[rows.length - 1];
+    }
     if (row?.id !== `chat-messages-${channelId}-${hit}`) return;
-    const flash = list.querySelector('[class*="flashOverlay_"]');
-    if (!flash || concealed(row) || concealed(flash) ||
+    if (!photo && (Math.abs(pane.scrollHeight - pane.clientHeight - pane.scrollTop) > 1 ||
         !row.querySelector<HTMLElement>(`#message-content-${hit}`)?.innerText.trim() ||
-        row.querySelector(`#message-accessories-${hit} :is(img, video)`)) return;
+        row.querySelector(`#message-accessories-${hit} :is(img, video)`))) return;
+    if (concealed(row)) return;
 
-    const geometry: (Element | number | string | boolean | undefined)[] = [
+    const geometry: Geometry = [
       pane.scrollTop, pane.scrollHeight, pane.clientHeight, innerWidth, innerHeight
     ];
     function measure(el: Element) {
@@ -190,19 +211,23 @@ export function timelineMedia(list: Element, channelId: string) {
       return rect;
     }
     measure(pane);
-    const target = measure(row), overlay = measure(flash);
+    const target = measure(row);
     // Discord paints the highlight next to the row. Mere intersection
     // could be a different hit moving through the viewport.
-    if (!visibleClip(row, target) || target.x !== overlay.x || target.y !== overlay.y ||
-        target.width !== overlay.width || target.height !== overlay.height) return;
+    const flash = activeFlash(target);
+    if (!flash || !visibleClip(row, target)) return;
+    geometry.push(flash);
 
     for (const slot of tiles) {
-      if (slot.id === hit || !list.contains(slot.row) || !slot.row.contains(slot.tile) ||
+      if ((photo && slot.row !== row) || !list.contains(slot.row) || !slot.row.contains(slot.tile) ||
           slot.row.id !== `chat-messages-${channelId}-${slot.id}`) return;
       const candidate = resolve(slot.tile);
       const el = candidate?.media ?? slot.tile;
       const rect = measure(el);
-      if (!rect.width || !rect.height || visibleClip(el, rect)) return;
+      if (!rect.width || !rect.height || visibleClip(el, rect, geometry)) return;
+      if (photo && (!candidate?.ready || candidate.gif || candidate.source !== slot.source || concealed(el) ||
+          rect.left < target.left || rect.right > target.right || rect.top < target.top || rect.bottom > target.bottom ||
+          slot.tile.querySelector('[class*="imagePlaceholder_"]')?.checkVisibility({ opacityProperty: true }))) return;
       geometry.push(candidate?.source, candidate?.ready);
     }
     return geometry;
@@ -246,6 +271,48 @@ export function timelineMedia(list: Element, channelId: string) {
 
 const clipKeys: (keyof Clip)[] = ['x', 'y', 'width', 'height'];
 
+// CDP takes document coordinates, whereas the inspected clip is in viewport
+// CSS pixels. Leave all coordinate conversions and font waits to Playwright.
+async function fastPng(page: Page, clip: Clip, deadline: number) {
+  const aligned = () => page.evaluate(({ x, y, width, height }) => {
+    const view = visualViewport;
+    return devicePixelRatio === 1 && view?.scale === 1 && view.pageLeft === 0 && view.pageTop === 0 &&
+      view.offsetLeft === 0 && view.offsetTop === 0 && x >= 0 && y >= 0 &&
+      x + width <= view.width && y + height <= view.height && document.fonts.status === 'loaded';
+  }, clip);
+
+  // Bound attach and detach as well as the command. On a stalled send the
+  // inner race still releases the session; never start a late screenshot.
+  const { promise: expired, resolve } = Promise.withResolvers<'timeout'>();
+  const timer = setTimeout(() => resolve('timeout'), Math.ceil(deadline - performance.now()));
+  async function capture(): Promise<Buffer | 'unavailable' | 'timeout' | undefined> {
+    if (!await aligned()) return;
+    if (performance.now() >= deadline) return 'timeout';
+    const session = await page.context().newCDPSession(page);
+    try {
+      if (performance.now() >= deadline) return 'timeout';
+      const shot = await Promise.race([expired, session.send('Page.captureScreenshot', {
+        format: 'png', clip: { ...clip, scale: 1 }, captureBeyondViewport: false, optimizeForSpeed: true
+      })]);
+      if (shot === 'timeout') return shot;
+      if (!await aligned()) return 'unavailable';
+      const frame = Buffer.from(shot.data, 'base64');
+      // Reject even a valid PNG if Chromium captured more than the approved rectangle.
+      if (frame.length < 33 || frame.readUInt32BE(16) !== clip.width || frame.readUInt32BE(20) !== clip.height) {
+        return 'unavailable';
+      }
+      return frame;
+    } finally {
+      await session.detach();
+    }
+  }
+  try {
+    return await Promise.race([capture(), expired]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function sample(page: Page, state: JSHandle<MediaState>, item: Capture, deadline: number, initial?: Inspection):
   Promise<Omission | 'timeout' | undefined> {
   const bounds = () => state.evaluate((s, index) => s.inspect(index), item.index);
@@ -255,11 +322,22 @@ async function sample(page: Page, state: JSHandle<MediaState>, item: Capture, de
   const previous = item.clip;
   if (previous && clipKeys.some(key => clip[key] !== previous[key])) return 'unavailable';
   item.clip = clip;
-  const timeout = Math.ceil(deadline - performance.now());
-  if (timeout <= 0) return 'timeout';
+  if (performance.now() >= deadline) return 'timeout';
   let frame;
   try {
-    frame = await page.screenshot({ clip, scale: 'css', caret: 'initial', timeout });
+    // Skip thumbnails and GIFs. Three 120k-pixel stills fit the 2 MiB
+    // base64 budget even at four bytes per pixel plus modest PNG overhead.
+    const pixels = clip.width * clip.height;
+    if (!item.gif && pixels >= 128 * 128 && pixels <= 120_000 && Math.max(clip.width, clip.height) <= 1280 &&
+        page.context().browser()?.browserType().name() === 'chromium') {
+      frame = await fastPng(page, clip, deadline);
+      if (typeof frame === 'string') return frame;
+    }
+    if (!frame) {
+      const timeout = Math.ceil(deadline - performance.now());
+      if (timeout <= 0) return 'timeout';
+      frame = await page.screenshot({ clip, scale: 'css', caret: 'initial', timeout });
+    }
   } catch (error) {
     if (typeof error === 'object' && error && 'name' in error && error.name === 'TimeoutError') return 'timeout';
     throw error;
