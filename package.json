@@ -7,6 +7,7 @@
     "node": ">=24"
   },
   "scripts": {
+    "postinstall": "esbuild src/sdk.ts --bundle --platform=node --target=node24 --format=esm --outfile=src/sdk.js",
     "start": "node src/index.ts",
     "login": "node src/index.ts --login",
     "typecheck": "tsc --noEmit",
@@ -14,6 +15,7 @@
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",
+    "esbuild": "^0.28.2",
     "fs-native-extensions": "^1.6.0",
     "playwright-core": "^1.66.0",
     "sharp": "^0.35.6",

@@ -6,7 +6,7 @@ A personal, read-only MCP for navigating Discord Web as the signed-in user. It u
 
 ## Setup
 
-Use Node.js 24 or later, an English Discord interface and Microsoft Edge on Windows or Google Chrome elsewhere. Node runs the TypeScript sources directly; no build is needed.
+Use Node.js 24 or later, an English Discord interface and Microsoft Edge on Windows or Google Chrome elsewhere. `npm ci` bundles the MCP dependencies automatically. If install scripts are disabled, run `npm run postinstall` before starting the server.
 
 ```sh
 npm ci

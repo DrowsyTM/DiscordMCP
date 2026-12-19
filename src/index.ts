@@ -45,7 +45,8 @@ try {
     const signedIn = await Promise.race([browser.withPage(openDiscord), stopped]);
     if (signedIn) console.error('Discord sign-in complete.');
   } else {
-    const { StdioServerTransport } = await import('@modelcontextprotocol/sdk/server/stdio.js');
+    // Keep the SDK behind the compile-cache setup and out of interactive login.
+    const { StdioServerTransport } = await import('./sdk.js');
     const onclose = server.server.onclose;
     server.server.onclose = () => {
       stop();
