@@ -3,13 +3,15 @@ import { channel } from 'node:diagnostics_channel';
 import { mkdir, open } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { tryLock } from 'fs-native-extensions';
-import { chromium, type BrowserContext, type Page } from 'playwright-core';
+import type { BrowserContext, Page } from 'playwright-core';
+
+export const viewTimeout = 8_000;
 
 type BrowserLease = { context: BrowserContext; release: () => Promise<void> };
 
 // Chromium can forward a second launch to the existing window even when
 // Playwright reports a launch failure. Take the OS lock before spawning it.
-async function launch(root: string, headed: boolean): Promise<BrowserLease> {
+async function launch(root: string, headed: boolean, stopped: () => boolean): Promise<BrowserLease> {
   const profile = resolve(root, 'browser');
   await mkdir(root, { recursive: true });
   const lock = await open(join(root, 'browser.lock'), 'a+');
@@ -32,6 +34,10 @@ async function launch(root: string, headed: boolean): Promise<BrowserLease> {
   let context: BrowserContext | undefined;
   try {
     if (!tryLock(lock.fd)) throw Error('Discord profile is already in use. Stop the other MCP or login session first.');
+    const { chromium } = await import('playwright-core').catch((cause: unknown) => {
+      throw Error('Cannot load Playwright. Run npm ci and reconnect the MCP.', { cause });
+    });
+    if (stopped()) throw Error('Discord MCP is shutting down.');
     const executablePath = process.env.DISCORD_MCP_BROWSER_PATH;
     spawning.subscribe(track);
     context = await chromium.launchPersistentContext(profile, {
@@ -41,7 +47,7 @@ async function launch(root: string, headed: boolean): Promise<BrowserLease> {
       handleSIGTERM: false,
       handleSIGHUP: false,
     });
-    context.setDefaultTimeout(8_000);
+    context.setDefaultTimeout(viewTimeout);
     return { context, release };
   } finally {
     spawning.unsubscribe(track);
@@ -67,7 +73,7 @@ export function browserSession(root: string, { headed = false, idleMs = 15 * 60_
   }
 
   async function start() {
-    current = await launch(root, headed);
+    current = await launch(root, headed, () => stopped);
     const { context } = current;
     context.once('close', () => {
       if (current?.context === context) retire();

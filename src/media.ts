@@ -1,7 +1,6 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import type { ImageContent } from '@modelcontextprotocol/sdk/types.js';
 import type { JSHandle, Locator, Page } from 'playwright-core';
-import { encodePreview } from './encode.ts';
 import type { readMessages, ConversationOptions } from './messages.ts';
 
 export type MediaState = ReturnType<typeof timelineMedia>;
@@ -353,6 +352,10 @@ export async function readConversation(
 
   let remaining = 2 * 1024 * 1024;
   const images: ImageContent[] = [];
+  if (!selected.length) return { messages, images };
+  const { encodePreview } = await import('./encode.ts').catch((cause: unknown) => {
+    throw Error('Cannot load the image encoder. Run npm ci and reconnect the MCP.', { cause });
+  });
   for (const { preview, frames, gif } of selected) {
     if (preview.omitted) continue;
     const encoded = await encodePreview(frames, remaining);

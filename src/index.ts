@@ -1,9 +1,12 @@
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
+import { constants, enableCompileCache } from 'node:module';
 import type { Page } from 'playwright-core';
 import { browserSession } from './browser.ts';
-import { createServer } from './tools.ts';
+
+// Static imports are already compiled by the time this entry point runs.
+const cache = enableCompileCache();
+if (cache.status === constants.compileCacheStatus.FAILED) console.error('Node compile cache:', cache.message);
 
 const login = process.argv.includes('--login');
 const profile = process.env.DISCORD_MCP_PROFILE || join(homedir(), '.discord-mcp');
@@ -35,13 +38,14 @@ async function openDiscord(page: Page) {
 
 for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.once(signal, () => stop());
 
-const server = login ? undefined : createServer(browser.withPage, openDiscord);
+const server = login ? undefined : (await import('./tools.ts')).createServer(browser.withPage, openDiscord);
 try {
   if (!server) {
     console.error('Sign in to Discord in the browser. The window will close automatically.');
     const signedIn = await Promise.race([browser.withPage(openDiscord), stopped]);
     if (signedIn) console.error('Discord sign-in complete.');
   } else {
+    const { StdioServerTransport } = await import('@modelcontextprotocol/sdk/server/stdio.js');
     const onclose = server.server.onclose;
     server.server.onclose = () => {
       stop();
