@@ -79,14 +79,54 @@ export async function listChannels(page: Page, { server_id: serverId, expand_cat
   const nav = page.locator(sidebar);
   if (expand_categories) {
     const toggles = nav.locator(`${category}:visible`);
-    const count = await toggles.count();
-    for (let i = 0; i < count; i++) {
+    signal.throwIfAborted();
+    const { next, count, pending, changed } = await toggles.evaluateAll((items: HTMLElement[]) => {
+      let changed = false;
+      let next = 0;
+      for (; next < items.length; next++) {
+        const item = items[next];
+        if (!item.isConnected) break;
+        if (item.ariaExpanded !== 'false') continue;
+        // DOM clicks bypass Playwright's dialog handler and pointer checks.
+        if (document.querySelector('[role="dialog"],[role="alertdialog"],dialog[open]') ||
+            item.closest(':disabled,[aria-disabled="true"],[inert]')) break;
+        const { x, y, width, height } = item.getBoundingClientRect();
+        if (!item.contains(document.elementFromPoint(x + width / 2, y + height / 2))) break;
+        item.click();
+        changed = true;
+        // Never click a second time if the update is deferred or replaces the sidebar.
+        if (!item.isConnected || item.getAttribute('aria-expanded') !== 'true') {
+          return { next: next + 1, count: items.length, pending: true, changed };
+        }
+      }
+      return { next, count: items.length, pending: false, changed };
+    });
+    signal.throwIfAborted();
+    const expanded = page.locator('[aria-expanded="true"]');
+    if (pending) await toggles.nth(next - 1).and(expanded).waitFor();
+    // Re-resolve remaining controls after a re-render, or use Playwright's
+    // actionability checks for a dialog, disabled control or offscreen target.
+    for (let i = next; i < count; i++) {
+      signal.throwIfAborted();
       const toggle = toggles.nth(i);
       if (await toggle.getAttribute('aria-expanded') === 'false') {
         signal.throwIfAborted();
         await toggle.click();
-        await toggle.and(page.locator('[aria-expanded="true"]')).waitFor();
+        signal.throwIfAborted();
+        await toggle.and(expanded).waitFor();
       }
+    }
+    signal.throwIfAborted();
+    // Expansion can precede the channel mount. Allow a full render cycle
+    // after the last activation, once per batch, including empty categories.
+    if (changed || next < count) {
+      const ready = await page.waitForFunction(() => {
+        const { promise, resolve } = Promise.withResolvers<boolean>();
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve(true)));
+        return promise;
+      });
+      await ready.dispose();
+      signal.throwIfAborted();
     }
   }
   const links = `a[href^="/channels/${serverId}/"]`;
