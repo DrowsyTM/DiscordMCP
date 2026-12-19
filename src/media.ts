@@ -36,7 +36,7 @@ type Capture = {
 
 // Runs in Chromium. Keep DOM identity and signed sources in this closure;
 // a re-render must not retarget a capture to a different post.
-function timelineMedia(list: Element, channelId: string) {
+export function timelineMedia(list: Element, channelId: string) {
   const pane = list.closest('[role="group"]');
   const tiles: Slot[] = [];
   function discover(row: Element, id: string, area: Element | null) {
@@ -168,7 +168,71 @@ function timelineMedia(list: Element, channelId: string) {
     }
     return false;
   }
-  return { discover, bind, inspect, settling, get count() { return tiles.length; } };
+
+  // A fresh Jump can paint over the previous scroll position. Only a flash
+  // on the fully visible text hit at the bottom identifies this destination.
+  function clippedGeometry(hit: string) {
+    if (!pane?.isConnected || !pane.contains(list) || Math.abs(pane.scrollHeight - pane.clientHeight - pane.scrollTop) > 1) return;
+    const rows = list.querySelectorAll('li[id^="chat-messages-"]');
+    const row = rows[rows.length - 1];
+    if (row?.id !== `chat-messages-${channelId}-${hit}`) return;
+    const flash = list.querySelector('[class*="flashOverlay_"]');
+    if (!flash || concealed(row) || concealed(flash) ||
+        !row.querySelector<HTMLElement>(`#message-content-${hit}`)?.innerText.trim() ||
+        row.querySelector(`#message-accessories-${hit} :is(img, video)`)) return;
+
+    const geometry: (Element | number | string | boolean | undefined)[] = [
+      pane.scrollTop, pane.scrollHeight, pane.clientHeight, innerWidth, innerHeight
+    ];
+    function measure(el: Element) {
+      const rect = el.getBoundingClientRect();
+      geometry.push(el, rect.x, rect.y, rect.width, rect.height);
+      return rect;
+    }
+    measure(pane);
+    const target = measure(row), overlay = measure(flash);
+    // Discord paints the highlight next to the row. Mere intersection
+    // could be a different hit moving through the viewport.
+    if (!visibleClip(row, target) || target.x !== overlay.x || target.y !== overlay.y ||
+        target.width !== overlay.width || target.height !== overlay.height) return;
+
+    for (const slot of tiles) {
+      if (slot.id === hit || !list.contains(slot.row) || !slot.row.contains(slot.tile) ||
+          slot.row.id !== `chat-messages-${channelId}-${slot.id}`) return;
+      const candidate = resolve(slot.tile);
+      const el = candidate?.media ?? slot.tile;
+      const rect = measure(el);
+      if (!rect.width || !rect.height || visibleClip(el, rect)) return;
+      geometry.push(candidate?.source, candidate?.ready);
+    }
+    return geometry;
+  }
+
+  async function clippedJump(hit: string, timeout: number) {
+    const deadline = performance.now() + timeout;
+    const initial = clippedGeometry(hit);
+    if (!initial) return;
+    for (let i = 0; i < 2; i++) {
+      const { promise, resolve } = Promise.withResolvers<boolean>();
+      const frame = requestAnimationFrame(() => resolve(true));
+      const timer = setTimeout(() => resolve(false), deadline - performance.now());
+      const painted = await promise;
+      clearTimeout(timer);
+      cancelAnimationFrame(frame);
+      const current = painted && clippedGeometry(hit);
+      if (!current || current.some((value, index) => value !== initial[index])) return;
+    }
+    // Bind and inspect in the same turn as the last geometry check. Never
+    // carry permission to ignore the flash across a browser round trip.
+    const omissions = [];
+    for (const [index, { id, position }] of bind().entries()) {
+      const check = inspect(index);
+      if ('clip' in check) return;
+      omissions.push({ id, position, omitted: check.omitted });
+    }
+    return omissions;
+  }
+  return { discover, bind, inspect, settling, clippedJump, get count() { return tiles.length; } };
 }
 
 const clipKeys: (keyof Clip)[] = ['x', 'y', 'width', 'height'];
@@ -217,7 +281,17 @@ export async function readConversation(
     // Only the jump animation needs a longer wait; don't wait on nearby posts.
     const settleBy = performance.now() + (around ? 2500 : 400);
     // The target can already be present before Discord paints the jump.
-    if (around && !options.repeat) await delay(100);
+    const paintBy = performance.now() + 100;
+    if (around && onSettled && !options.repeat) {
+      const omissions = await state.evaluate((s, { hit, timeout }) => s.clippedJump(hit, timeout),
+        { hit: around, timeout: settleBy - performance.now() });
+      if (omissions) {
+        await onSettled();
+        for (const { id, position, omitted } of omissions) (posts.get(id)!.previews ??= []).push({ position, omitted });
+        return { messages, images: [] };
+      }
+    }
+    if (around && !options.repeat && performance.now() < paintBy) await delay(paintBy - performance.now());
     while (performance.now() < settleBy && await state.evaluate((s, hit) => s.settling(hit), around)) {
       await delay(50);
     }
