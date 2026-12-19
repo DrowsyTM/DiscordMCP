@@ -60,6 +60,8 @@ The first content block is still JSON. For example, `"previews":[{"position":1,"
 
 Each response includes at most three previews and 2 MiB of base64 image data. The opened hit comes first, then newer posts before older ones. Opening a hit doesn't wait for nearby attachments to load.
 
+When Discord rounds a portrait to fit a fully visible single-photo tile, the preview includes only the complete pixels inside that tile.
+
 Small Discord controls or decorations may appear over a preview. The MCP skips spoilers, covered centers and overlapping messages or dialogs (`hidden`), clipped media (`outside_view`), unloaded or changed attachments (`unavailable`) and excess previews (`budget`). It doesn't reveal spoilers or start playback.
 
 Run `npm run typecheck` to check the source and tests, then `npm test` for local checks with a temporary browser and no Discord login.

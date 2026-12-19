@@ -99,6 +99,21 @@ export function timelineMedia(list: Element, channelId: string) {
       !el.checkVisibility({ visibilityProperty: true, opacityProperty: true });
   }
 
+  // In single-photo mosaics Discord rounds the width up, then scales the
+  // height proportionally. A portrait can overhang by more than one pixel
+  // even though its entire cell is visible. Never extend the captured area.
+  function roundedPortrait(el: Element, rect: DOMRect, width: number, height: number) {
+    if (!(el instanceof HTMLImageElement) || !el.naturalWidth ||
+        el.naturalHeight <= el.naturalWidth ||
+        rect.width <= width || rect.width - width >= 1 || rect.height - height >= 2) return false;
+    if (getComputedStyle(el).objectFit !== 'cover') return false;
+    const cell = el.closest('[class*="oneByOneGridSingle_"] [class*="mosaicItem_"]')?.getBoundingClientRect();
+    if (!cell || cell.left !== rect.left || cell.top !== rect.top ||
+        cell.width !== width || cell.height !== height) return false;
+    const ratio = el.naturalHeight / el.naturalWidth;
+    return Math.abs(rect.height - rect.width * ratio) < 0.05 && Math.abs(height - width * ratio) < 1;
+  }
+
   type Geometry = (Element | number | string | boolean | undefined)[];
   function visibleClip(el: Element, rect: DOMRect, geometry?: Geometry) {
     let { left, top, right, bottom } = rect;
@@ -117,8 +132,9 @@ export function timelineMedia(list: Element, channelId: string) {
     }
     // A mosaic can expand without moving its image or the enclosing row.
     geometry?.push(left, top, right, bottom);
-    // Discord rounds mosaic cells independently of the image inside them.
-    if (rect.width - (right - left) >= 1 || rect.height - (bottom - top) >= 1) return null;
+    const w = right - left, h = bottom - top;
+    if ((rect.width - w >= 1 || rect.height - h >= 1) &&
+        (rect.left !== left || rect.top !== top || !roundedPortrait(el, rect, w, h))) return null;
     const x = Math.ceil(left), y = Math.ceil(top);
     const width = Math.floor(right) - x, height = Math.floor(bottom) - y;
     return width > 0 && height > 0 ? { x, y, width, height } : null;

@@ -40,6 +40,7 @@ before(async () => {
   for (const color of ['red', 'blue', 'lime']) {
     png[`${color}.png`] = await sharp({ create: { width: 16, height: 16, channels: 3, background: color } }).png().toBuffer();
   }
+  png['portrait.png'] = await sharp({ create: { width: 287, height: 384, channels: 3, background: 'blue' } }).png().toBuffer();
   await page.route('**/*', route => {
     const target = route.request().url();
     requests.push(target);
@@ -180,6 +181,36 @@ test('fractional mosaic rounding keeps only complete visible pixels', async () =
   await show(row(10, `<div style="height:47.45px;overflow:hidden">${tile(1, 'blue.png')}</div>`));
   const { images } = await read(1);
   assert.equal(images.get(1)?.info.height, 47);
+});
+
+function portrait(height = 350) {
+  return `<div class="oneByOneGridSingle_test"><div class="mosaicItem_test"
+    style="width:262px;height:${height}px;overflow:hidden">
+    <div class="imageWrapper_test" style="width:262px;height:${height}px;overflow:hidden">
+      <img style="width:262.984375px;height:351.875px;object-fit:cover" src="${attachments}/1/portrait.png">
+    </div>
+  </div></div>`;
+}
+
+test('a fully visible single mosaic cell returns only its complete pixels despite portrait rounding', async () => {
+  await show(row(10, portrait()));
+  const image = (await read(1)).images.get(1)!;
+  assert.deepEqual([image.info.width, image.info.height], [262, 350]);
+  assert.ok(image.data.equals(Buffer.alloc(262 * 350 * 3, Buffer.from([0, 0, 255]))));
+});
+
+test('rounding never covers a cropped cell, a real gallery crop, or a hidden portrait', async () => {
+  for (const markup of [
+    `<div style="height:349.5px;overflow:hidden">${portrait()}</div>`,
+    portrait(349),
+    portrait().replace('oneByOneGridSingle_test', 'gallery'),
+    portrait().replace('width:262.984375px', 'width:262px'),
+  ]) {
+    await show(row(10, markup));
+    assert.equal((await read(0)).messages[0].previews?.[0].omitted, 'outside_view');
+  }
+  await show(row(10, `<div class="spoilerHidden_test">${portrait()}</div>`));
+  assert.equal((await read(0)).messages[0].previews?.[0].omitted, 'hidden');
 });
 
 const photo = tile(1, 'blue.png').replace('<img', '<img style="width:390px;height:266px"');
