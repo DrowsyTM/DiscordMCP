@@ -84,7 +84,11 @@ function timelineMedia(list: Element, channelId: string) {
     return tiles.map((slot, index) => {
       const { tile, row, id, position } = slot;
       const candidate = row.contains(tile) ? resolve(tile) : undefined;
-      if (!slot.pending && slot.source !== candidate?.source) return { id, position, unavailable: true };
+      if (!slot.pending && slot.source !== candidate?.source) {
+        // A later inspection run may cross this slot. Never revive a rejected binding.
+        delete slot.media;
+        return { id, position, unavailable: true };
+      }
       tiles[index] = { tile, row, id, position, ...candidate };
       return { id, position, gif: candidate?.gif, unavailable: !candidate?.media };
     });
@@ -169,10 +173,10 @@ function timelineMedia(list: Element, channelId: string) {
 
 const clipKeys: (keyof Clip)[] = ['x', 'y', 'width', 'height'];
 
-async function sample(page: Page, state: JSHandle<MediaState>, item: Capture, deadline: number):
+async function sample(page: Page, state: JSHandle<MediaState>, item: Capture, deadline: number, initial?: Inspection):
   Promise<Omission | 'timeout' | undefined> {
   const bounds = () => state.evaluate((s, index) => s.inspect(index), item.index);
-  const before = await bounds();
+  const before = initial ?? await bounds();
   if ('omitted' in before) return before.omitted;
   const { clip } = before;
   const previous = item.clip;
@@ -215,19 +219,32 @@ export async function readConversation(
     }
     const items = await state.evaluate(s => s.bind());
     const start = performance.now();
-    for (const [index, item] of items.entries()) {
+    function appendPreview(index: number) {
+      const item = items[index];
       const preview: Preview = { position: item.position };
       (posts.get(item.id)!.previews ??= []).push(preview);
-      if (item.unavailable) {
-        preview.omitted = 'unavailable';
+      return preview;
+    }
+    for (let index = 0; index < items.length; index++) {
+      if (items[index].unavailable || selected.length === 3) {
+        appendPreview(index).omitted = items[index].unavailable ? 'unavailable' : 'budget';
         continue;
       }
-      if (selected.length === 3) {
-        preview.omitted = 'budget';
-        continue;
-      }
-      const target: Capture = { ...item, index, preview, frames: [] };
-      const reason = await sample(page, state, target, start + 1000);
+      // Stop at the first capture: later tiles can change while taking the screenshot.
+      const { skipped, before } = await state.evaluate((s, i) => {
+        const skipped: Omission[] = [];
+        for (; i < s.count; i++) {
+          const check = s.inspect(i);
+          if ('clip' in check) return { skipped, before: check };
+          skipped.push(check.omitted);
+        }
+        return { skipped };
+      }, index);
+      for (const reason of skipped) appendPreview(index++).omitted = reason;
+      if (!before) break;
+      const preview = appendPreview(index);
+      const target: Capture = { ...items[index], index, preview, frames: [] };
+      const reason = await sample(page, state, target, start + 1000, before);
       if (reason) preview.omitted = reason === 'timeout' ? 'unavailable' : reason;
       else selected.push(target);
     }
