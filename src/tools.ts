@@ -44,12 +44,15 @@ export function createServer(
       // All calls operate on one tab. Do not let another caller move it mid-read.
       if (busy) throw Error('Discord is busy. Wait for the current action to finish.');
       busy = true;
+      let reading: Page | undefined;
       try {
         return await withPage(async page => {
+          const canSnapshot = snapshot && page.url().startsWith('https://discord.com/channels/');
+          if (name === 'read_channel' && canSnapshot) reading = page;
+          else if (name !== 'open_result') await forgetJump(page);
           signal.throwIfAborted();
-          if (name !== 'open_result') await forgetJump(page);
           // Only a complete, read-only snapshot can skip navigation and dialog handling.
-          if (snapshot && page.url().startsWith('https://discord.com/channels/')) {
+          if (canSnapshot) {
             const text = await snapshot(page, args);
             signal.throwIfAborted();
             if (text !== null) return { content: [{ type: 'text' as const, text }] };
@@ -63,6 +66,7 @@ export function createServer(
           return { content: [{ type: 'text' as const, text: JSON.stringify(result) }, ...images] };
         });
       } catch (error) {
+        if (reading && !reading.isClosed()) await forgetJump(reading);
         // The SDK sends error.message to the caller. Keep browser call logs,
         // local profile paths and DOM previews out of tool results.
         if (!(error instanceof Error)) throw error;
@@ -87,7 +91,11 @@ export function createServer(
   tool('list_channels', 'List visible channels and collapsed categories in one server. Set expand_categories to open the categories in the sidebar. Only readable channels support read_channel.',
     channels, listChannels, readCurrentView);
   tool('read_channel', 'Open a text or announcement channel and read visible messages with up to three inline image or GIF previews. Opening a channel can mark it read.',
-    channel, readChannel, readCurrentView);
+    channel, readChannel, async (page, args) => {
+      // The next open still has to validate the original panel, hit and scroll position.
+      await forgetJump(page, args);
+      return readCurrentView(page, args);
+    });
   tool('scroll_channel', 'Scroll the open channel one screen toward older or newer messages and read the new view with inline media previews.',
     scroll, async (page, args, signal) => {
       if (args.direction === 'newer') {

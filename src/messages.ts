@@ -244,7 +244,7 @@ function jump(button: HTMLElement, { id, server, timeline, results }: { id: stri
       !document.querySelector(`nav a[aria-current="page"][href^="/channels/${server}/"]`)) {
     throw Error('The server changed before opening the search result.');
   }
-  const nodes = new WeakSet<Element>([button, button.querySelector(`#search-result-${id}`)!]);
+  const nodes = new WeakSet<Element>([button.closest(results)!, button, button.querySelector(`#search-result-${id}`)!]);
   const watch = new AbortController();
   let bounds: number[];
   function position(channel: string, remember = false) {
@@ -253,7 +253,8 @@ function jump(button: HTMLElement, { id, server, timeline, results }: { id: stri
     const rows = document.querySelectorAll(`${timeline} #chat-messages-${channel}-${id}`);
     const row = rows[0];
     const pane = row?.closest('[role="group"]');
-    if (watch.signal.aborted || hits.length !== 1 || !nodes.has(hits[0]) || !item || !nodes.has(item) ||
+    if (watch.signal.aborted || hits.length !== 1 || !nodes.has(hits[0].closest(results)!) ||
+        !nodes.has(hits[0]) || !item || !nodes.has(item) ||
         !item.checkVisibility({ visibilityProperty: true }) || !hits[0].checkVisibility({ visibilityProperty: true }) ||
         rows.length !== 1 || !pane || !row.checkVisibility({ visibilityProperty: true, opacityProperty: true })) return false;
     const rect = row.getBoundingClientRect();
@@ -347,9 +348,9 @@ export async function readRememberedResult(page: Page, args: OpenResultArgs) {
   return JSON.stringify({ server_id: args.server_id, channel_id: last.channel, messages });
 }
 
-export async function forgetJump(page: Page) {
+export async function forgetJump(page: Page, unlessReading?: ChannelArgs) {
   const last = jumps.get(page);
-  if (!last) return;
+  if (!last || (last.server === unlessReading?.server_id && last.channel === unlessReading.channel_id)) return;
   jumps.delete(page);
   page.off('framenavigated', last.onNavigate);
   try {

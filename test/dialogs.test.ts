@@ -317,9 +317,12 @@ test('a visible result is activated once, then wider reads reflect edits, attach
   const search = await callTool('search_server', { server_id: serverId, query: 'example' });
   assert.equal(search.isError, undefined, search.text);
   const open = (radius: number) => callTool('open_result', { server_id: serverId, message_id: '2', radius });
+  const read = () => callTool('read_channel', { server_id: serverId, channel_id: channelId });
   assert.match((await open(0)).text, /Opened/);
+  assert.match((await read()).text, /Opened/);
   await page.locator('#message-content-1').evaluate(el => { el.textContent = 'Edited'; });
   assert.match((await open(3)).text, /Edited/);
+  assert.equal(await page.title(), 'J');
   await page.locator('section').evaluate(el => el.setAttribute('hidden', ''));
   assert.equal((await open(3)).isError, true);
   await page.locator('section').evaluate(el => el.removeAttribute('hidden'));
@@ -337,4 +340,50 @@ test('a visible result is activated once, then wider reads reflect edits, attach
   const withMedia = await open(10);
   assert.deepEqual(withMedia.content.map(item => item.type), ['text', 'image']);
   assert.equal(await page.title(), 'JJ');
+  const interim = await read();
+  assert.deepEqual(interim.content.map(item => item.type), ['text', 'image']);
+  await page.locator('#message-accessories-1 img').evaluate(el => { el.setAttribute('style', 'filter: invert(1)'); });
+  const changed = await open(10);
+  assert.deepEqual(changed.content.map(item => item.type), ['text', 'image']);
+  assert.notDeepEqual(changed.content[1], interim.content[1]);
+  assert.equal(await page.title(), 'JJ');
+
+  await page.evaluate(() => document.body.insertAdjacentHTML('beforeend', '<div role="dialog">Verify</div>'));
+  assert.equal((await read()).isError, true);
+  await page.locator('[role=dialog]').evaluate(el => el.remove());
+  assert.match((await open(0)).text, /Opened/);
+  assert.equal(await page.title(), 'JJJ');
+
+  // A remounted panel can reuse the button and article, but not the previous Jump.
+  await page.locator('section').evaluate(el => {
+    const replacement = el.cloneNode(false);
+    replacement.appendChild(el.querySelector('header')!);
+    replacement.appendChild(el.querySelector('ul')!);
+    el.replaceWith(replacement);
+  });
+  assert.equal((await read()).isError, undefined);
+  assert.match((await open(0)).text, /Opened/);
+  assert.equal(await page.title(), 'JJJJ');
+
+  // A channel change can restore both the old pane and the original search result.
+  await page.locator('nav li').evaluate(el => {
+    const link = el.querySelector('a')!;
+    const other = link.cloneNode(true) as HTMLAnchorElement;
+    other.setAttribute('href', link.getAttribute('href')!.replace(/\/\d+$/, '/333'));
+    other.removeAttribute('aria-current');
+    link.after(other);
+    const original = document.querySelector('main')!;
+    const next = document.createElement('main');
+    next.innerHTML = '<div role="group"><ol data-list-id="chat-messages"><li id="chat-messages-333-4">Other</li></ol></div>';
+    for (const target of [link, other]) target.onclick = e => {
+      e.preventDefault();
+      (target === link ? other : link).removeAttribute('aria-current');
+      target.setAttribute('aria-current', 'page');
+      document.querySelector('main')!.replaceWith(target === link ? original : next);
+    };
+  });
+  assert.match((await callTool('read_channel', { server_id: serverId, channel_id: '333' })).text, /Other/);
+  assert.match((await read()).text, /Opened/);
+  assert.match((await open(0)).text, /Opened/);
+  assert.equal(await page.title(), 'JJJJJ');
 });
