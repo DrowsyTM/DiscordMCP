@@ -43,6 +43,7 @@ async function launch(root: string, headed: boolean, stopped: () => boolean): Pr
     context = await chromium.launchPersistentContext(profile, {
       ...(executablePath ? { executablePath } : { channel: process.platform === 'win32' ? 'msedge' : 'chrome' }),
       headless: !headed,
+      reducedMotion: headed ? undefined : 'reduce',
       handleSIGINT: false,
       handleSIGTERM: false,
       handleSIGHUP: false,

@@ -30,6 +30,8 @@ Register the server with your client's stdio configuration, replacing the path w
 
 The first tool call starts the browser. It closes after 15 minutes without a tool call or when the MCP stops. The next call reuses your sign-in, not the previous tab: reopen a channel before scrolling or repeat a search before opening a result. Only one MCP or login session can use the profile at a time.
 
+Headless sessions request reduced motion to shorten Discord's Jump highlight before capturing an image. This does not edit your Discord settings. Login and `--headed` sessions keep the browser default.
+
 If the session expires, stop the MCP, run `npm run login` and reconnect. For troubleshooting or manual verification, append `--headed` after `src/index.ts` in the MCP arguments and restart. Leave the window to the MCP during tool calls.
 
 The MCP closes recognized Nitro offers using their dismiss button. It leaves other dialogs, including verification and purchase confirmations, for you to review. If blocked, it reports the dialog title when available.
