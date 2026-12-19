@@ -1,14 +1,34 @@
 import type { ImageContent } from '@modelcontextprotocol/sdk/types.js';
-import sharp, { type ResizeOptions } from 'sharp';
+import type SharpFactory from 'sharp';
+import type { ResizeOptions } from 'sharp';
 
 const maxEdge = 1280;
 const fit: ResizeOptions = { fit: 'inside', withoutEnlargement: true };
 
-function thumbnail(frame: Buffer) {
-  return sharp(frame).resize(64, 64, fit).removeAlpha().raw().toBuffer();
+// Playwright produces still PNGs. Read IHDR pixel dimensions, not the CSS clip.
+const pngHeader = Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex');
+
+function fitsPng(frame: Buffer, maxBytes: number) {
+  if (frame.length > maxBytes || frame.length < 33) return false;
+  if (frame.compare(pngHeader, 0, pngHeader.length, 0, pngHeader.length) !== 0) return false;
+  const width = frame.readUInt32BE(16);
+  const height = frame.readUInt32BE(20);
+  return width > 0 && width <= maxEdge && height > 0 && height <= maxEdge;
 }
 
-async function hasMotion(frames: Buffer[]) {
+async function loadSharp() {
+  // The platform-specific native encoder is only required for conversion or motion detection.
+  try {
+    return (await import('sharp')).default;
+  } catch (cause) {
+    throw Error('Cannot load the image encoder. Run npm ci and reconnect the MCP.', { cause });
+  }
+}
+
+async function hasMotion(frames: Buffer[], sharp: typeof SharpFactory) {
+  function thumbnail(frame: Buffer) {
+    return sharp(frame).resize(64, 64, fit).removeAlpha().raw().toBuffer();
+  }
   let first: Buffer | undefined;
   for (let i = 1; i < frames.length; i++) {
     if (frames[0].equals(frames[i])) continue;
@@ -18,15 +38,8 @@ async function hasMotion(frames: Buffer[]) {
   return false;
 }
 
-async function previewPng(frames: Buffer[], frameCount: number, maxBytes: number) {
-  const image = frameCount === 1
-    ? sharp(frames[0])
-    : sharp(frames, { join: { across: frameCount } });
-  if (frameCount === 1 && frames[0].length <= maxBytes) {
-    const { width, height } = await image.metadata();
-    if (Math.max(width, height) <= maxEdge) return frames[0];
-  }
-  return image.resize(maxEdge, maxEdge, fit).png().toBuffer();
+function pngBlock(png: Buffer, frameCount: number) {
+  return { block: { type: 'image' as const, data: png.toString('base64'), mimeType: 'image/png' }, frameCount };
 }
 
 export async function encodePreview(
@@ -35,11 +48,16 @@ export async function encodePreview(
   // Each complete four-character base64 group holds at most three bytes.
   const maxBytes = Math.floor(remaining / 4) * 3;
   if (!maxBytes) return null;
-  const frameCount = await hasMotion(frames) ? frames.length : 1;
-  const png = await previewPng(frames, frameCount, maxBytes);
-  if (png.length <= maxBytes) {
-    return { block: { type: 'image', data: png.toString('base64'), mimeType: 'image/png' }, frameCount };
-  }
+  const first = frames[0];
+  const fits = fitsPng(first, maxBytes);
+  if (frames.length === 1 && fits) return pngBlock(first, 1);
+
+  const sharp = await loadSharp();
+  const frameCount = await hasMotion(frames, sharp) ? frames.length : 1;
+  if (frameCount === 1 && fits) return pngBlock(first, 1);
+  const image = frameCount === 1 ? sharp(first) : sharp(frames, { join: { across: frameCount } });
+  const png = await image.resize(maxEdge, maxEdge, fit).png().toBuffer();
+  if (png.length <= maxBytes) return pngBlock(png, frameCount);
   for (const quality of [82, 60]) {
     const jpeg = await sharp(png).jpeg({ quality }).toBuffer();
     if (jpeg.length <= maxBytes) {

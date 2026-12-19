@@ -30,6 +30,21 @@ async function decode(block: ImageContent) {
   };
 }
 
+test('a still at the edge limit preserves the exact screenshot bytes', async () => {
+  const frame = await sharp(await solid('red', 1280, 8)).png({ compressionLevel: 0 }).toBuffer();
+  const data = frame.toString('base64');
+  assert.deepEqual(await preview([frame], data.length), {
+    block: { type: 'image', data, mimeType: 'image/png' }, frameCount: 1,
+  });
+});
+
+test('a non-PNG frame cannot pass through with a PNG label', async () => {
+  const jpeg = await sharp(await solid('blue')).jpeg().toBuffer();
+  const { block } = await preview([jpeg]);
+  const image = await decode(block);
+  assert.deepEqual([image.width, image.height], [32, 24]);
+});
+
 test('a tall attachment fits the longest edge and retains its aspect ratio and color', async () => {
   const { block, frameCount } = await preview([await solid('#123456', 400, 1600)]);
   assert.equal(frameCount, 1);
