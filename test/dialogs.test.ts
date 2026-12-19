@@ -131,6 +131,111 @@ test('opening an image result activates the result, not the media preview', asyn
   assert.notEqual(await page.title(), 'viewer');
 });
 
+async function searchPanel(body: string, onSubmit = '') {
+  await page.setContent(sidebar.replace('<a href', '<a aria-current="page" href') + `<title></title>
+    <div role="combobox" aria-label="Search Server" aria-controls="menu" contenteditable="true"></div>
+    <div id="menu"><div role="option">Search for example</div></div>
+    <section aria-label="Search Results" hidden>${body}</section>
+    <script>
+      document.querySelector('[role=option]').onclick = () => {
+        document.title += 'S';
+        const panel = document.querySelector('section');
+        panel.hidden = false;
+        ${onSubmit}
+      };
+    </script>`);
+  const result = await callTool('search_server', { server_id: serverId, query: 'example' });
+  assert.equal(await page.title(), 'S');
+  return result;
+}
+
+test('unresolved search filters never submit a broader query', async () => {
+  await page.setContent(sidebar.replace('<a href', '<a aria-current="page" href') + `<title>idle</title>
+    <div role="combobox" aria-label="Search Server" aria-controls="menu" contenteditable="true"></div>
+    <div id="menu"><div role="option" onclick="document.title='submitted'">Search for in:work</div></div>`);
+  const result = await callTool('search_server', { server_id: serverId, query: 'in:work' });
+  assert.equal(result.isError, true);
+  assert.match(result.text, /did not resolve/);
+  assert.equal(await page.title(), 'idle');
+});
+
+const firstHit = `<div role="article" id="search-result-91">First</div>`;
+
+test('the search page includes image labels mounted one paint after the articles', async () => {
+  const result = await searchPanel(`<header>1 Result</header><ul id="search-results" role="group">${firstHit}</ul>`, `
+    const article = panel.querySelector('[role=article]');
+    article.hidden = true;
+    setTimeout(() => {
+      requestAnimationFrame(() => {
+        article.hidden = false;
+        requestAnimationFrame(() => article.insertAdjacentHTML('beforeend',
+          '<div id="message-accessories-91"><img width="32" height="32" alt="photo"></div>'));
+      });
+    }, 80);`);
+  assert.equal(result.isError, undefined, result.text);
+  assert.deepEqual(result.content.map(block => block.type), ['text']);
+  const hits = z.object({ messages: z.array(z.object({ media: z.array(z.string()) })) }).parse(JSON.parse(result.text));
+  assert.deepEqual(hits.messages[0].media, ['photo']);
+});
+
+test('search waits for the stated hits and excludes zero-size and transparent rows', async () => {
+  const result = await searchPanel(`<header>2 Results</header>
+    <ul id="search-results" role="group">${firstHit}
+    <div role="article" id="search-result-93" style="height:0;overflow:hidden">Collapsed</div>
+    <div role="article" id="search-result-94" style="opacity:0">Hidden</div></ul>`, `
+    setTimeout(() => panel.querySelector('ul').insertAdjacentHTML('beforeend',
+      '<div role="article" id="search-result-92">Second</div>'), 180);`);
+  assert.equal(result.isError, undefined, result.text);
+  const hits = z.object({ messages: z.array(z.object({ id: z.string() })) }).parse(JSON.parse(result.text));
+  assert.deepEqual(hits.messages.map(m => m.id), ['91', '92']);
+});
+
+test('a Nitro offer can block search completion until dismissal without a second submission', async () => {
+  const result = await searchPanel(`<header>Searching</header>`, `
+    const offer = document.createElement('div');
+    offer.setAttribute('role', 'dialog');
+    offer.innerHTML = '<h2>Try Nitro</h2><button>Dismiss</button>';
+    offer.querySelector('button').onclick = () => {
+      offer.remove();
+      panel.innerHTML = '<header><span role="status">0 Results</span></header>';
+    };
+    panel.after(offer);`);
+  assert.equal(result.isError, undefined, result.text);
+  assert.match(result.text, /0 Results/);
+});
+
+test('search waits for the rest of a busy page rather than returning its first hit', async () => {
+  const result = await searchPanel(`<header>2 Results</header>
+    <ul id="search-results" role="group" aria-busy="true">${firstHit}</ul>`, `
+    setTimeout(() => {
+      const list = panel.querySelector('ul');
+      list.insertAdjacentHTML('beforeend', '<div role="article" id="search-result-92">Second</div>');
+      list.ariaBusy = 'false';
+    }, 180);`);
+  assert.equal(result.isError, undefined, result.text);
+  const hits = z.object({ messages: z.array(z.object({ id: z.string() })) }).parse(JSON.parse(result.text));
+  assert.deepEqual(hits.messages.map(m => m.id), ['91', '92']);
+});
+
+test('a visible empty search status does not expose hidden stale articles', async () => {
+  const result = await searchPanel(`<header><span role="status">Searching</span></header>
+    <ul id="search-results" role="group" hidden>${firstHit}</ul>`, `
+    requestAnimationFrame(() => panel.querySelector('[role=status]').textContent = 'No Results');`);
+  assert.equal(result.isError, undefined, result.text);
+  assert.deepEqual(JSON.parse(result.text), { server_id: serverId, query: 'example', count_label: 'No Results', messages: [] });
+  assert.equal((await callTool('open_result', { server_id: serverId, message_id: '91' })).isError, true);
+});
+
+test('a blocker or changed channel at result time invalidates the search without resubmitting', async () => {
+  const body = `<header>1 Result</header><ul id="search-results" role="group">${firstHit}</ul>`;
+  const blocked = await searchPanel(body, `panel.insertAdjacentHTML('afterend', '<div role="dialog" aria-label="Verify account">Review</div>');`);
+  assert.equal(blocked.isError, true);
+  assert.match(blocked.text, /Verify account/);
+  const moved = await searchPanel(body, `document.querySelector('nav a').href = '/channels/${serverId}/123';`);
+  assert.equal(moved.isError, true);
+  assert.match(moved.text, /changed channels/);
+});
+
 test('search stays text-only; opening a hit gives its gallery priority over newer posts', async () => {
   const pixel = await sharp({ create: { width: 32, height: 32, channels: 3, background: 'blue' } }).png().toBuffer();
   await page.route('https://media.discordapp.net/**', route => route.fulfill({ contentType: 'image/png', body: pixel }));

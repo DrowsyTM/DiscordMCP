@@ -1,6 +1,7 @@
 import { selectChannel, selectServer } from './navigation.ts';
 import { readConversation, timelineMedia, type MediaState, type Preview } from './media.ts';
-import { unobstructed } from './dialogs.ts';
+import { checkDialogs, unobstructed } from './dialogs.ts';
+import { viewTimeout } from './browser.ts';
 import type { Frame, JSHandle, Page } from 'playwright-core';
 import type { ChannelArgs, OpenResultArgs, ScrollArgs, SearchArgs } from './tools.ts';
 
@@ -31,7 +32,12 @@ const searchBox = '[role="combobox"][contenteditable="true"][aria-label^="Search
 export function readMessages(root: Element, { channelId, around, radius, search = false, mediaState, probe }: ReadOptions): Message[] {
   const selector = search ? '[role="article"][id^="search-result-"]' : 'li[id^="chat-messages-"]';
   let rows = [...root.querySelectorAll<HTMLElement>(selector)];
-  if (!search) {
+  if (search) {
+    rows = rows.filter(row => {
+      const rect = row.getBoundingClientRect();
+      return rect.width > 0 && rect.height > 0 && row.checkVisibility({ visibilityProperty: true, opacityProperty: true });
+    });
+  } else {
     if (rows.some(row => !row.id.startsWith(`chat-messages-${channelId}-`))) {
       if (probe) return [];
       throw Error('The displayed messages belong to a different channel.');
@@ -132,6 +138,45 @@ export async function scrollChannel(page: Page, { server_id, channel_id, directi
   return conversation(page, server_id, channel_id);
 }
 
+type AwaitedSearch = 'dialog' | null | { count_label: string; messages: Message[] };
+
+// Runs in the page. Read the heading and rows together so a render cannot
+// mix two result states. An incomplete render keeps the same deadline.
+function searchFrame(selector: string, painted = false): AwaitedSearch | Promise<AwaitedSearch> {
+  const visible = (el: HTMLElement) => el.offsetWidth > 0 && el.offsetHeight > 0 &&
+    el.checkVisibility({ visibilityProperty: true });
+  if ([...document.querySelectorAll<HTMLElement>('[role="dialog"],[role="alertdialog"],dialog[open]')].some(visible)) return 'dialog';
+  const panel = document.querySelector(selector);
+  const header = panel?.querySelector<HTMLElement>('header');
+  if (!panel || !header || !visible(header) || panel.ariaBusy === 'true') return null;
+  const status = header.querySelector<HTMLElement>('[role="status"]');
+  const count_label = header.innerText.split('\n')[0];
+  if (status && visible(status) && /^(?:No|0) Results?$/i.test(status.innerText.trim())) {
+    return { count_label, messages: [] };
+  }
+  const list = panel.querySelector('#search-results');
+  if (!list || list.ariaBusy === 'true' || !count_label || /searching|loading/i.test(count_label)) return null;
+  const total = /^([\d,]+) Results?$/i.exec(count_label.trim());
+  // Discord reports the total across pages but mounts at most 25 hits.
+  const expected = total ? Math.min(25, Number(total[1].replaceAll(',', ''))) : 1;
+  if (!expected || list.querySelectorAll('[role="article"][id^="search-result-"]').length < expected) return null;
+  if (!painted) {
+    // Discord mounts image labels on the paint after the articles. Wait
+    // through one full render cycle, then recheck the entire page.
+    return (async () => {
+      await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+      return searchFrame(selector, true);
+    })();
+  }
+  const messages = readMessages(list, { search: true, probe: true });
+  return messages.length >= expected ? { count_label, messages } : null;
+}
+
+const evaluateSearch = new Function('selector', `"use strict";
+  ${readMessages}
+  return (${searchFrame})(selector);
+`) as typeof searchFrame;
+
 export async function searchServer(page: Page, { server_id, query }: SearchArgs, signal: AbortSignal) {
   await selectServer(page, server_id, signal);
   const channelId = await activeChannel(page, server_id);
@@ -143,8 +188,8 @@ export async function searchServer(page: Page, { server_id, query }: SearchArgs,
     await panel.waitFor({ state: 'detached' });
   }
   await field.click();
-  const empty = await field.evaluate((el: HTMLElement) => [el.getAttribute('aria-label'), ''].includes(el.innerText.trim()));
-  if (!empty) throw Error('Clear the unfinished search in the Discord window first (restart with --headed if needed).');
+  const clear = await field.evaluate((el: HTMLElement) => [el.getAttribute('aria-label'), ''].includes(el.innerText.trim()));
+  if (!clear) throw Error('Clear the unfinished search in the Discord window first (restart with --headed if needed).');
   if (await activeChannel(page, server_id) !== channelId || !await field.evaluate(el => document.activeElement === el)) {
     throw Error('Search focus changed before entering the query.');
   }
@@ -172,14 +217,18 @@ export async function searchServer(page: Page, { server_id, query }: SearchArgs,
   if (await activeChannel(page, server_id) !== channelId) throw Error('The search scope changed before submission.');
   signal.throwIfAborted();
   await submit.click();
-  const hits = panel.locator('#search-results');
-  const articles = hits.locator('[id^="search-result-"][role="article"]');
-  const emptyResults = panel.locator('header [role="status"]').filter({ hasText: /^(?:No|0) Results?$/i });
-  await articles.or(emptyResults).first().waitFor();
-  const messages = await articles.count() ? await hits.evaluate(readMessages, { search: true }) : [];
-  if (await activeChannel(page, server_id) !== channelId) throw Error('Discord changed channels during search.');
-  const heading = await panel.locator('header').innerText();
-  return { server_id, query, count_label: heading.split('\n')[0], messages };
+  // Locator polling backs off. Observe each paint instead, sharing the same
+  // deadline with any Nitro dismissal. Never submit a second time.
+  const budget = AbortSignal.any([signal, AbortSignal.timeout(viewTimeout)]);
+  for (;;) {
+    const ready = await page.waitForFunction(evaluateSearch, results, { signal: budget });
+    const snapshot = await ready.jsonValue().finally(() => ready.dispose());
+    await checkDialogs(page, budget);
+    budget.throwIfAborted();
+    if (!snapshot || snapshot === 'dialog') continue;
+    if (await activeChannel(page, server_id) !== channelId) throw Error('Discord changed channels during search.');
+    return { server_id, query, ...snapshot };
+  }
 }
 
 type JumpState = {

@@ -41,10 +41,10 @@ function inspectDialogs(dialogs: HTMLElement[]) {
   return { dismissed: true } as const;
 }
 
-export async function checkDialogs(page: Page) {
+export async function checkDialogs(page: Page, signal?: AbortSignal) {
   const dialogs = page.locator(visibleDialogs);
   const state = await dialogs.evaluateAll(inspectDialogs);
-  if (state?.dismissed) await dialogs.first().waitFor({ state: 'hidden' });
+  if (state?.dismissed) await dialogs.first().waitFor({ state: 'hidden', signal });
   else if (state) throw blocker(state.title);
 }
 
