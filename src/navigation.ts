@@ -7,7 +7,7 @@ const sidebar = 'nav[aria-label$=" (server)"] #channels';
 const readable = ':is([aria-label$=" (text channel)"], [aria-label*=" (text channel),"], [aria-label$=" (announcement channel)"], [aria-label*=" (announcement channel),"])';
 const category = '[aria-expanded][aria-label$=" (category)"]';
 
-export const channelSelectors = { guildTree, guild, sidebar, readable };
+export const channelSelectors = { guildTree, guild, sidebar, readable, category };
 const folderHints = new WeakMap<Page, Map<string, string>>();
 
 export async function listServers(page: Page) {
@@ -83,26 +83,29 @@ export async function listChannels(page: Page, { server_id: serverId, expand_cat
     }
   }
   const links = `a[href^="/channels/${serverId}/"]`;
-  return nav.locator(`${category}:visible, ${links}:visible`).evaluateAll((items: HTMLElement[], { serverId, readable }) => {
-    const channels = [];
-    const collapsed_categories = [];
-    let category;
-    for (const item of items) {
-      const label = item.getAttribute('aria-label');
-      if (item.hasAttribute('aria-expanded') && label?.endsWith(' (category)')) {
-        category = label.slice(0, -' (category)'.length);
-        if (item.getAttribute('aria-expanded') === 'false') collapsed_categories.push(category);
-        continue;
-      }
-      const href = item.getAttribute('href');
-      const id = href && /^\/channels\/\d+\/(\d+)$/.exec(href)?.[1];
-      if (!id) continue;
-      const name = item.closest<HTMLLIElement>('li[data-dnd-name]')?.dataset.dndName ?? item.innerText.split('\n').at(-1);
-      if (!name) throw new Error(`Missing sidebar name for channel ${id}.`);
-      channels.push({ id, name, label, readable: item.matches(readable), ...(category && { category }) });
+  return nav.locator(`${category}:visible, ${links}:visible`).evaluateAll(readSidebar, { serverId, readable });
+}
+
+// Runs in the page for both a fresh navigation and an already selected server.
+export function readSidebar(items: HTMLElement[], { serverId, readable }: { serverId: string; readable: string }) {
+  const channels = [];
+  const collapsed_categories = [];
+  let category;
+  for (const item of items) {
+    const label = item.getAttribute('aria-label');
+    if (item.hasAttribute('aria-expanded') && label?.endsWith(' (category)')) {
+      category = label.slice(0, -' (category)'.length);
+      if (item.getAttribute('aria-expanded') === 'false') collapsed_categories.push(category);
+      continue;
     }
-    return { server_id: serverId, channels, collapsed_categories };
-  }, { serverId, readable });
+    const href = item.getAttribute('href');
+    const id = href && /^\/channels\/\d+\/(\d+)$/.exec(href)?.[1];
+    if (!id) continue;
+    const name = item.closest<HTMLLIElement>('li[data-dnd-name]')?.dataset.dndName ?? item.innerText.split('\n').at(-1);
+    if (!name) throw new Error(`Missing sidebar name for channel ${id}.`);
+    channels.push({ id, name, label, readable: item.matches(readable), ...(category && { category }) });
+  }
+  return { server_id: serverId, channels, collapsed_categories };
 }
 
 export async function selectChannel(page: Page, serverId: string, channelId: string, signal: AbortSignal) {

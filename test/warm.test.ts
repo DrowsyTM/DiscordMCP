@@ -118,3 +118,76 @@ test('a promo appearing after the initial dialog check is dismissed before a war
   assert.deepEqual(result.messages, expected.messages);
   assert.equal(await page.locator('[role=dialog]').count(), 0);
 });
+
+test('a boundary read sees edits and captures a formerly clipped attachment when it fits', async () => {
+  await page.setContent(view.replace('id="message-accessories-8">', `id="message-accessories-8">
+    <div class="imageWrapper_test" style="width:16px;overflow:hidden">
+      <img alt="sample" src="https://media.discordapp.net/attachments/222/8/sample.png">
+    </div>`));
+  const args = { ...channel, direction: 'newer' };
+  const clipped = await client.callTool({ name: 'scroll_channel', arguments: args });
+  assert.ok(!('toolResult' in clipped) && clipped.content[0].type === 'text');
+  assert.equal(clipped.content.length, 1);
+  assert.deepEqual(JSON.parse(clipped.content[0].text).messages[1].previews, [{ position: 1, omitted: 'outside_view' }]);
+  await page.evaluate(() => {
+    document.querySelector<HTMLElement>('.imageWrapper_test')!.style.width = '64px';
+    document.getElementById('message-content-8')!.textContent = 'Edited';
+  });
+  const visible = await client.callTool({ name: 'scroll_channel', arguments: args });
+  assert.ok(!('toolResult' in visible) && visible.content[0].type === 'text');
+  assert.equal(visible.content[1].type, 'image');
+  assert.deepEqual(JSON.parse(visible.content[0].text).messages[1], {
+    ...expected.messages[1], content: 'Edited', media: ['sample'],
+    previews: [{ position: 1, block_index: 1, frame_count: 1, kind: 'image' }],
+  });
+});
+
+test('a selected server reflects sidebar changes and never lists through a blocking dialog', async () => {
+  await page.setContent(view);
+  const list = () => client.callTool({ name: 'list_channels', arguments: { server_id: '111' } });
+  const before = await list();
+  assert.ok(!('toolResult' in before) && before.content[0].type === 'text');
+  assert.equal(JSON.parse(before.content[0].text).channels.length, 2);
+  await page.evaluate(() => {
+    document.links[0].hidden = true;
+    document.links[1].innerText = 'Renamed';
+  });
+  const changed = await list();
+  assert.ok(!('toolResult' in changed) && changed.content[0].type === 'text');
+  assert.deepEqual(JSON.parse(changed.content[0].text).channels, [
+    { id: '222', name: 'Renamed', label: 'chat (text channel), Muted', readable: true }
+  ]);
+  await page.setContent(view + '<div role="alertdialog" aria-label="Verify account">Review</div>');
+  const blocked = await list();
+  assert.ok(!('toolResult' in blocked) && blocked.content[0].type === 'text');
+  assert.equal(blocked.isError, true);
+  assert.match(blocked.content[0].text, /Verify account/);
+});
+
+test('a verification dialog inside a shadow root blocks all current-view tools', async () => {
+  await page.setContent(view);
+  await page.evaluate(() => {
+    const root = document.body.appendChild(document.createElement('div')).attachShadow({ mode: 'open' });
+    root.innerHTML = '<div role="alertdialog" aria-label="Verify account">Review</div>';
+  });
+  for (const [name, args] of [
+    ['list_channels', { server_id: channel.server_id }],
+    ['read_channel', channel],
+    ['scroll_channel', { ...channel, direction: 'newer' }],
+  ] as const) {
+    const result = await client.callTool({ name, arguments: args });
+    assert.ok(!('toolResult' in result) && result.content[0].type === 'text');
+    assert.equal(result.isError, true, name);
+    assert.match(result.content[0].text, /Verify account/);
+  }
+});
+
+test('scrolling away from a boundary returns the newly visible rows, not the old snapshot', async () => {
+  await page.setContent(view + '<style>[role=group]{height:90px;overflow:auto}ol{margin:0}li{height:100px}</style>');
+  for (const [direction, id] of [['older', '7'], ['newer', '8'], ['newer', '8'], ['older', '7']]) {
+    const result = await client.callTool({ name: 'scroll_channel', arguments: { ...channel, direction } });
+    assert.ok(!('toolResult' in result) && result.content[0].type === 'text');
+    const messages = JSON.parse(result.content[0].text).messages;
+    assert.equal(direction === 'older' ? messages[0].id : messages.at(-1).id, id);
+  }
+});

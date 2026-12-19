@@ -1,5 +1,4 @@
-import { visibleDialogs } from './dialogs.ts';
-import { channelSelectors, selectChannel, selectServer } from './navigation.ts';
+import { selectChannel, selectServer } from './navigation.ts';
 import { readConversation, type MediaState, type Preview } from './media.ts';
 import type { Frame, JSHandle, Page } from 'playwright-core';
 import type { ChannelArgs, OpenResultArgs, ScrollArgs, SearchArgs } from './tools.ts';
@@ -9,7 +8,7 @@ type ReadOptions = ConversationOptions & {
   channelId?: string;
   search?: boolean;
   mediaState?: MediaState;
-  warm?: { server: string; link: string; prefix: string };
+  probe?: boolean;
 };
 type Message = {
   id: string;
@@ -22,31 +21,18 @@ type Message = {
   previews?: Preview[];
 };
 
-const timeline = 'main [data-list-id="chat-messages"]';
+export const timeline = 'main [data-list-id="chat-messages"]';
 const results = 'section[aria-label="Search Results"]';
 const searchBox = '[role="combobox"][contenteditable="true"][aria-label^="Search "]';
 
 // Runs in the page. A search result and a timeline row can share element IDs.
 // Resolve everything within the relevant list, including grouped author labels.
-export function readMessages(root: Element | Element[], { channelId, around, radius, search = false, mediaState, warm }: ReadOptions): Message[] {
-  // evaluateAll probes without waiting. An empty snapshot sends readChannel
-  // through normal navigation, readiness checks and preview capture.
-  if (Array.isArray(root)) {
-    if (!warm || root.length !== 1 || location.origin !== 'https://discord.com') return [];
-    const servers = document.querySelectorAll(warm.server);
-    if (servers.length !== 1 || servers[0].getAttribute('aria-selected') !== 'true') return [];
-    const links = document.querySelectorAll(warm.link);
-    const current = document.querySelector(`nav a[aria-current="page"][href^="${warm.prefix}"]`);
-    if (links.length !== 1 || links[0] !== current || !current.checkVisibility({ visibilityProperty: true })) return [];
-    const bounds = current.getBoundingClientRect();
-    if (!bounds.width || !bounds.height || !root[0].closest('[role="group"]')) return [];
-    root = root[0];
-  }
+export function readMessages(root: Element, { channelId, around, radius, search = false, mediaState, probe }: ReadOptions): Message[] {
   const selector = search ? '[role="article"][id^="search-result-"]' : 'li[id^="chat-messages-"]';
   let rows = [...root.querySelectorAll<HTMLElement>(selector)];
   if (!search) {
     if (rows.some(row => !row.id.startsWith(`chat-messages-${channelId}-`))) {
-      if (warm) return [];
+      if (probe) return [];
       throw Error('The displayed messages belong to a different channel.');
     }
     if (around) {
@@ -62,7 +48,7 @@ export function readMessages(root: Element | Element[], { channelId, around, rad
       });
     }
   }
-  if (warm && (!rows.length || rows.some(row => row.querySelector('[id^="message-accessories-"] :is(img, video)')))) return [];
+  if (probe && !rows.length) return [];
   if (!rows.length) throw Error('No message rows are visible. Check the channel or restart with --headed to inspect Discord.');
   if (mediaState) {
     const ordered = rows.toReversed();
@@ -124,20 +110,6 @@ async function conversation(
 
 export async function readChannel(page: Page, { server_id, channel_id }: ChannelArgs, signal: AbortSignal) {
   signal.throwIfAborted();
-  const { guildTree, guild, sidebar, readable } = channelSelectors;
-  const prefix = `/channels/${server_id}/`;
-  // evaluateAll skips Playwright's dialog handler. A new dialog must force
-  // normal navigation, where the handler can dismiss it or report a blocker.
-  const messages = await page.locator(`${timeline}, ${visibleDialogs}`).evaluateAll(readMessages, {
-    channelId: channel_id,
-    warm: {
-      server: `${guildTree} ${guild}[data-list-item-id="guildsnav___${server_id}"]`,
-      link: `${sidebar} a[href="${prefix}${channel_id}"]${readable}`,
-      prefix,
-    },
-  });
-  signal.throwIfAborted();
-  if (messages.length) return { server_id, channel_id, messages, images: [] };
   await selectChannel(page, server_id, channel_id, signal);
   return conversation(page, server_id, channel_id);
 }

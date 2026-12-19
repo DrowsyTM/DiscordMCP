@@ -5,6 +5,7 @@ import { z } from 'zod';
 import { withDialogs } from './dialogs.ts';
 import { listChannels, listServers } from './navigation.ts';
 import { forgetJump, openResult, readChannel, scrollChannel, searchServer } from './messages.ts';
+import { readCurrentView } from './snapshot.ts';
 
 const id = z.string().regex(/^\d{1,20}$/, 'Expected a numeric Discord ID as a string');
 const guild = { server_id: id };
@@ -24,7 +25,10 @@ export type ScrollArgs = z.infer<typeof scroll>;
 export type SearchArgs = z.infer<typeof search>;
 export type OpenResultArgs = z.infer<typeof jump>;
 
-export function createServer(withPage: <T>(run: (page: Page) => Promise<T>) => Promise<T>) {
+export function createServer(
+  withPage: <T>(run: (page: Page) => Promise<T>) => Promise<T>,
+  openDiscord?: (page: Page) => Promise<boolean>,
+) {
   const server = new McpServer({ name: 'discord-read-mcp', version: '0.1.0' });
   let busy = false;
   const searches = new WeakMap<Page, { server: string; ids: Set<string> }>();
@@ -33,6 +37,7 @@ export function createServer(withPage: <T>(run: (page: Page) => Promise<T>) => P
     name: string, description: string, inputSchema: z.ZodObject<Shape, z.core.$strict>,
     action: (page: Page, args: z.output<typeof inputSchema>, signal: AbortSignal) =>
       Promise<Record<string, unknown> & { images?: ImageContent[] }>,
+    snapshot?: (page: Page, args: z.output<typeof inputSchema>) => Promise<string | null>,
   ) {
     server.registerTool<never, typeof inputSchema>(name, { description, inputSchema }, async (args, { signal }) => {
       // All calls operate on one tab. Do not let another caller move it mid-read.
@@ -40,9 +45,17 @@ export function createServer(withPage: <T>(run: (page: Page) => Promise<T>) => P
       busy = true;
       try {
         return await withPage(async page => {
-          if (new URL(page.url()).origin !== 'https://discord.com') throw Error('Discord Web is not open. Reconnect the MCP.');
           signal.throwIfAborted();
           if (name !== 'open_result') await forgetJump(page);
+          // Only a complete, read-only snapshot can skip navigation and dialog handling.
+          if (snapshot && page.url().startsWith('https://discord.com/channels/')) {
+            const text = await snapshot(page, args);
+            signal.throwIfAborted();
+            if (text !== null) return { content: [{ type: 'text' as const, text }] };
+          }
+          await openDiscord?.(page);
+          if (new URL(page.url()).origin !== 'https://discord.com') throw Error('Discord Web is not open. Reconnect the MCP.');
+          signal.throwIfAborted();
           const { images = [], ...result } = await withDialogs(page, () => action(page, args, signal));
           return { content: [{ type: 'text' as const, text: JSON.stringify(result) }, ...images] };
         });
@@ -69,10 +82,11 @@ export function createServer(withPage: <T>(run: (page: Page) => Promise<T>) => P
   tool('list_servers', 'List joined Discord servers by name and ID, including folders. Does not read conversations.', z.strictObject({}),
     async page => ({ servers: await listServers(page) }));
   tool('list_channels', 'List visible channels and collapsed categories in one server. Set expand_categories to open the categories in the sidebar. Only readable channels support read_channel.',
-    channels, listChannels);
-  tool('read_channel', 'Open a text or announcement channel and read visible messages with up to three inline image or GIF previews. Opening a channel can mark it read.', channel, readChannel);
+    channels, listChannels, readCurrentView);
+  tool('read_channel', 'Open a text or announcement channel and read visible messages with up to three inline image or GIF previews. Opening a channel can mark it read.',
+    channel, readChannel, readCurrentView);
   tool('scroll_channel', 'Scroll the open channel one screen toward older or newer messages and read the new view with inline media previews.',
-    scroll, scrollChannel);
+    scroll, scrollChannel, readCurrentView);
   tool('search_server', 'Search one open server using the Discord search bar. Use native syntax, e.g. in:announcements update. Returns the current page, not a complete history.',
     search, async (page, args, signal) => {
       searches.delete(page);

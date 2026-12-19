@@ -35,10 +35,7 @@ async function openDiscord(page: Page) {
 
 for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.once(signal, () => stop());
 
-const server = login ? undefined : createServer(run => browser.withPage(async page => {
-  await openDiscord(page);
-  return run(page);
-}));
+const server = login ? undefined : createServer(browser.withPage, openDiscord);
 try {
   if (!server) {
     console.error('Sign in to Discord in the browser. The window will close automatically.');
