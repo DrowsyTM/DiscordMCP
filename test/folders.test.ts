@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
 import { chromium, type Browser, type Page } from 'playwright-core';
-import { enumerateServers } from '../src/folders.ts';
+import { discover, enumerateServers } from '../src/folders.ts';
 
 let browser: Browser;
 let page: Page;
@@ -62,4 +62,18 @@ test('a folder that never mounts its servers still gets closed on timeout', asyn
   await rail('3');
   await assert.rejects(enumerateServers(page), { name: 'TimeoutError' });
   await assertRestored();
+});
+
+test('an unready folder cannot prove a missing server, and discovery cleans up on timeout', async () => {
+  await rail('1');
+  await assert.rejects(discover(page, '4', new AbortController().signal), { name: 'TimeoutError' });
+  await assertRestored();
+});
+
+test('replacing all controls on each click still leaves just the original and target folders open', async () => {
+  await rail();
+  const target = await discover(page, '3', new AbortController().signal);
+  assert.equal(await target.getAttribute('data-list-item-id'), 'guildsnav___3');
+  assert.deepEqual(await page.locator('[aria-expanded]').evaluateAll(items =>
+    items.map(item => item.ariaExpanded)), ['false', 'true', 'true']);
 });

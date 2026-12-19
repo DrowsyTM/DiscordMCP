@@ -1,7 +1,25 @@
 import assert from 'node:assert/strict';
-import { test } from 'node:test';
-import { chromium } from 'playwright-core';
+import { after, before, test, type TestContext } from 'node:test';
+import { chromium, type Browser } from 'playwright-core';
 import { listChannels, listServers } from '../src/navigation.ts';
+
+let browser: Browser;
+
+before(async () => {
+  browser = await chromium.launch(process.env.DISCORD_MCP_BROWSER_PATH
+    ? { executablePath: process.env.DISCORD_MCP_BROWSER_PATH }
+    : { channel: process.platform === 'win32' ? 'msedge' : 'chrome' });
+});
+
+after(async () => { await browser?.close(); });
+
+async function sidebar(t: TestContext) {
+  const page = await browser.newPage();
+  t.after(() => page.close());
+  page.setDefaultTimeout(2000);
+  await page.setContent(rail('1', '2'));
+  return page;
+}
 
 function rail(first: string, last: string) {
   return `<div role="tree" data-list-id="guildsnav">
@@ -17,15 +35,10 @@ function rail(first: string, last: string) {
     </div><nav aria-label="Test (server)"><div id="channels"></div></nav>`;
 }
 
+const signal = new AbortController().signal;
+
 test('a listed server opens only its folder; a moved server is selected by live ID, not name', async t => {
-  const browser = await chromium.launch(process.env.DISCORD_MCP_BROWSER_PATH
-    ? { executablePath: process.env.DISCORD_MCP_BROWSER_PATH }
-    : { channel: process.platform === 'win32' ? 'msedge' : 'chrome' });
-  t.after(() => browser.close());
-  const page = await browser.newPage();
-  page.setDefaultTimeout(2000);
-  const signal = new AbortController().signal;
-  await page.setContent(rail('1', '2'));
+  const page = await sidebar(t);
   assert.deepEqual(await listServers(page), [{ id: '1', name: 'Same name' }, { id: '2', name: 'Same name' }]);
   await page.locator('button').first().evaluate(button => button.addEventListener('click', () => button.textContent = 'Touched'));
   await listChannels(page, { server_id: '2' }, signal);
@@ -44,4 +57,132 @@ test('a listed server opens only its folder; a moved server is selected by live 
   await listChannels(page, { server_id: '2' }, signal);
   assert.equal(await page.locator('#channels a').getAttribute('href'), '/channels/2/10');
   assert.equal(await page.locator('[aria-expanded="true"]').getAttribute('aria-owns'), 'folder-items-0');
+});
+
+test('an unhinted hit in the first microtask leaves later folders untouched', async t => {
+  const page = await sidebar(t);
+  await page.locator('button').first().evaluate(button => {
+    const toggle = button.onclick!;
+    button.onclick = event => queueMicrotask(() => toggle.call(button, event));
+  });
+  await page.locator('button').last().evaluate(button => button.addEventListener('click', () => button.textContent = 'Touched'));
+  await listChannels(page, { server_id: '1' }, signal);
+  assert.equal(await page.locator('#channels a').getAttribute('href'), '/channels/1/10');
+  assert.equal(await page.locator('button').last().textContent(), 'Folder 1');
+});
+
+test('deferred folders open together; the hit can arrive before an unrelated folder loads', async t => {
+  const page = await sidebar(t);
+  await page.evaluate(() => {
+    const [first, last] = document.querySelectorAll('button');
+    const toggle = first.onclick!;
+    first.onclick = event => {
+      first.ariaExpanded = 'true';
+      // The rail commits its deferred updates together after the second click.
+      last.onclick = () => {
+        last.onclick = () => { last.ariaExpanded = 'false'; };
+        requestAnimationFrame(() => {
+          toggle.call(first, event);
+          requestAnimationFrame(() => { last.ariaExpanded = 'true'; });
+        });
+      };
+    };
+  });
+  await listChannels(page, { server_id: '1' }, signal);
+  assert.equal(await page.locator('#channels a').getAttribute('href'), '/channels/1/10');
+  assert.equal(await page.locator('[aria-expanded="true"]').getAttribute('aria-owns'), 'folder-items-0');
+});
+
+test('a stale hint survives a rail remount without toggling its pending expansion twice', async t => {
+  const page = await sidebar(t);
+  await listServers(page);
+  await page.setContent(rail('2', '1'));
+  await page.locator('button').last().evaluate(button => {
+    const tree = button.parentElement!;
+    const toggle = button.onclick!;
+    button.onclick = event => {
+      const children = [...tree.children];
+      tree.replaceChildren();
+      requestAnimationFrame(() => {
+        tree.replaceChildren(...children);
+        toggle.call(button, event);
+      });
+    };
+  });
+  await listChannels(page, { server_id: '2' }, signal);
+  assert.equal(await page.locator('#channels a').getAttribute('href'), '/channels/2/10');
+  assert.equal(await page.locator('[aria-expanded="true"]').getAttribute('aria-owns'), 'folder-items-0');
+});
+
+test('a real miss restores only the folders discovery opened', async t => {
+  const page = await sidebar(t);
+  await page.locator('button').first().click();
+  await assert.rejects(listChannels(page, { server_id: '3' }, signal), /Server 3 is not in the joined server list/);
+  assert.equal(await page.locator('[aria-expanded="true"]').getAttribute('aria-owns'), 'folder-items-0');
+  assert.equal(await page.locator('#channels a').count(), 0);
+});
+
+test('cancelling while folder contents are pending restores the rail without selecting a server', async t => {
+  const page = await sidebar(t);
+  const controller = new AbortController();
+  await page.locator('button').first().evaluate(button => {
+    button.onclick = () => { button.ariaExpanded = String(button.ariaExpanded !== 'true'); };
+  });
+  const pending = listChannels(page, { server_id: '3' }, controller.signal);
+  await page.locator('[aria-expanded="true"]').first().waitFor();
+  controller.abort();
+  await assert.rejects(pending, /abort/i);
+  assert.equal(await page.locator('[aria-expanded="true"]').count(), 0);
+  assert.equal(await page.locator('#channels a').count(), 0);
+});
+
+test('a dialog appearing during expansion blocks further DOM clicks until it closes', async t => {
+  const page = await sidebar(t);
+  await page.evaluate(() => {
+    const [first, last] = document.querySelectorAll('button');
+    first.addEventListener('click', () => {
+      const dialog = document.body.appendChild(document.createElement('dialog'));
+      dialog.show();
+      requestAnimationFrame(() => requestAnimationFrame(() => dialog.remove()));
+    }, { once: true });
+    last.addEventListener('click', () => {
+      if (document.querySelector('dialog[open]')) last.textContent = 'Clicked through dialog';
+    });
+  });
+  await listChannels(page, { server_id: '2' }, signal);
+  assert.equal(await page.locator('button').last().textContent(), 'Folder 1');
+  assert.equal(await page.locator('#channels a').getAttribute('href'), '/channels/2/10');
+});
+
+test('an empty dialog container does not prevent folder discovery', async t => {
+  const page = await sidebar(t);
+  await page.evaluate(() => document.body.appendChild(document.createElement('div')).setAttribute('role', 'dialog'));
+  await listChannels(page, { server_id: '1' }, AbortSignal.timeout(1600));
+  assert.equal(await page.locator('#channels a').getAttribute('href'), '/channels/1/10');
+});
+
+test('a folder mounted during expansion participates in lookup and is restored on a miss', async t => {
+  const page = await sidebar(t);
+  for (const id of ['3', '4']) {
+    await page.setContent(rail('1', '2'));
+    await page.locator('button').first().evaluate(button => {
+      button.addEventListener('click', () => {
+        const tree = button.parentElement!;
+        const next = tree.querySelector('button:last-of-type')!;
+        const html = [next, next.nextElementSibling!, next.nextElementSibling!.nextElementSibling!]
+          .map(item => item.outerHTML).join('').replaceAll('folder-items-1', 'folder-items-2')
+          .replaceAll('guildsnav___2', 'guildsnav___3').replaceAll('/channels/2/', '/channels/3/');
+        tree.insertAdjacentHTML('beforeend', html);
+      }, { once: true });
+    });
+    const lookup = listChannels(page, { server_id: id }, signal);
+    if (id === '3') {
+      await lookup;
+      assert.equal(await page.locator('#channels a').getAttribute('href'), '/channels/3/10');
+      assert.equal(await page.locator('[aria-expanded=true]').getAttribute('aria-owns'), 'folder-items-2');
+    } else {
+      await assert.rejects(lookup, /Server 4 is not in the joined server list/);
+      assert.equal(await page.locator('[aria-expanded=true]').count(), 0);
+    }
+  }
 });

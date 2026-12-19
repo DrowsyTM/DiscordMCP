@@ -1,5 +1,5 @@
 import type { Page } from 'playwright-core';
-import { enumerateServers, folder, guild, guildTree } from './folders.ts';
+import { discover, enumerateServers, guild, guildTree } from './folders.ts';
 import type { ListChannelsArgs } from './tools.ts';
 
 const sidebar = 'nav[aria-label$=" (server)"] #channels';
@@ -9,53 +9,6 @@ const category = '[aria-expanded][aria-label$=" (category)"]';
 
 export const channelSelectors = { guildTree, guild, sidebar, readable };
 const folderHints = new WeakMap<Page, Map<string, string>>();
-
-// Clicking folder controls in the DOM avoids scrolling the guild rail for every toggle.
-async function discover(page: Page, serverId: string) {
-  const tree = page.locator(guildTree);
-  // The Home button and empty tree mount before the joined servers.
-  await tree.locator(`${guild}, ${folder}`).first().waitFor({ state: 'attached' });
-  const target = tree.locator(`${guild}[data-list-item-id="guildsnav___${serverId}"]`);
-  if (await target.count()) return target;
-
-  const closed = await tree.locator(`${folder}[aria-expanded="false"]`).evaluateAll(items =>
-    items.map(item => item.getAttribute('aria-owns')));
-  // A hint is speculative. Never block discovery on its old contents.
-  const hint = folderHints.get(page)?.get(serverId);
-  if (hint && closed.indexOf(hint) > 0) {
-    const toggle = tree.locator(`${folder}[aria-owns="${hint}"]`);
-    await toggle.evaluate((item: HTMLElement) => item.click());
-    let found = false;
-    try {
-      found = !!await target.count();
-      if (found) return target;
-    } finally {
-      if (!found) await toggle.evaluate((item: HTMLElement) => {
-        if (item.getAttribute('aria-expanded') === 'true') item.click();
-      });
-    }
-  }
-  const opened = [];
-  try {
-    for (const group of closed) {
-      const toggle = tree.locator(`${folder}[aria-owns="${group}"]`);
-      await toggle.evaluate((item: HTMLElement) => item.click());
-      opened.push(toggle);
-      await tree.locator(`[id="${group}"] ${guild}`).first().waitFor({ state: 'attached' });
-      if (await target.count()) {
-        opened.pop(); // Leave only the requested server's folder open.
-        return target;
-      }
-    }
-    throw new Error(`Server ${serverId} is not in the joined server list.`);
-  } finally {
-    for (const toggle of opened) {
-      await toggle.evaluate((item: HTMLElement) => {
-        if (item.getAttribute('aria-expanded') === 'true') item.click();
-      });
-    }
-  }
-}
 
 export async function listServers(page: Page) {
   const servers = await enumerateServers(page);
@@ -68,7 +21,7 @@ export async function listServers(page: Page) {
 }
 
 export async function selectServer(page: Page, serverId: string, signal: AbortSignal) {
-  const item = await discover(page, serverId);
+  const item = await discover(page, serverId, signal, folderHints.get(page)?.get(serverId));
   signal.throwIfAborted();
   if (await item.getAttribute('aria-selected') !== 'true') await item.click();
   await page.locator(`${sidebar} a[href^="/channels/${serverId}/"]:visible`).first().waitFor();
