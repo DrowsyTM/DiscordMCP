@@ -193,3 +193,43 @@ test('search stays text-only; opening a hit gives its gallery priority over newe
     page = original;
   }
 });
+
+test('a visible result is activated once, then wider reads reflect edits, attachments and blockers', async () => {
+  await page.goto(`https://discord.com/channels/${serverId}/${channelId}`);
+  await page.setContent(sidebar.replace('<a href', '<a aria-current="page" href') + `<title></title>
+    <div role="combobox" aria-label="Search Server" aria-controls="menu" contenteditable="true"></div>
+    <div id="menu"><div role="option" onclick="document.querySelector('section').hidden=false">Search for example</div></div>
+    <section aria-label="Search Results" hidden><header>1 result</header>
+      <ul id="search-results" role="group"><li role="listitem"><div role="button"
+        onclick="document.title+='J';document.querySelector('#message-content-2').textContent='Opened'">
+        <div role="article" id="search-result-2">example</div>
+      </div></li></ul>
+    </section>
+    <main><div role="group"><ol data-list-id="chat-messages">
+      <li id="chat-messages-${channelId}-1" style="height:56px"><div id="message-content-1">Before</div><div id="message-accessories-1"></div></li>
+      <li id="chat-messages-${channelId}-2"><div id="message-content-2">Original</div></li>
+    </ol></div></main>`);
+  const search = await callTool('search_server', { server_id: serverId, query: 'example' });
+  assert.equal(search.isError, undefined, search.text);
+  const open = (radius: number) => callTool('open_result', { server_id: serverId, message_id: '2', radius });
+  assert.match((await open(0)).text, /Opened/);
+  await page.locator('#message-content-1').evaluate(el => { el.textContent = 'Edited'; });
+  assert.match((await open(3)).text, /Edited/);
+  await page.locator('section').evaluate(el => el.setAttribute('hidden', ''));
+  assert.equal((await open(3)).isError, true);
+  await page.locator('section').evaluate(el => el.removeAttribute('hidden'));
+  await page.evaluate(() => document.body.insertAdjacentHTML('beforeend', '<div role="dialog">Verify</div>'));
+  assert.equal((await open(10)).isError, true);
+  await page.locator('[role=dialog]').evaluate(el => el.remove());
+  // An inactive search invalidates reuse; a new activation is required.
+  assert.match((await open(0)).text, /Opened/);
+  const blue = await sharp({ create: { width: 16, height: 16, channels: 3, background: 'blue' } }).png().toBuffer();
+  await page.route('https://media.discordapp.net/**', route => route.fulfill({ contentType: 'image/png', body: blue }));
+  await page.locator('#message-accessories-1').evaluate(async el => {
+    el.innerHTML = '<div class="imageWrapper_test"><img src="https://media.discordapp.net/attachments/1/2/test.png"></div>';
+    await el.querySelector('img')!.decode();
+  });
+  const withMedia = await open(10);
+  assert.deepEqual(withMedia.content.map(item => item.type), ['text', 'image']);
+  assert.equal(await page.title(), 'JJ');
+});

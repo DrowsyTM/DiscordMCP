@@ -191,3 +191,86 @@ test('scrolling away from a boundary returns the newly visible rows, not the old
     assert.equal(direction === 'older' ? messages[0].id : messages.at(-1).id, id);
   }
 });
+
+// A second step would move message 7 out of view and clip the preview on 8.
+const moving = view.replace('</ol>', '<li id="chat-messages-222-9">Third</li></ol>') +
+  '<style>[role=group]{height:100px;overflow:auto}ol{margin:0}li{height:100px}</style>';
+const newer = () => client.callTool({ name: 'scroll_channel', arguments: { ...channel, direction: 'newer' } });
+
+test('scrolling newer from a message link waits for the replacement row', async t => {
+  // The pointer would land on a scrollable code block, not the timeline.
+  await page.setContent(moving.replace('>First</div>',
+    ' style="height:80px;overflow:auto"><code style="display:block;height:160px">First</code></div>'));
+  t.after(() => page.evaluate(() => history.replaceState(null, '', '/channels/111/222')));
+  await page.evaluate(() => {
+    history.replaceState(null, '', '/channels/111/222/7');
+    document.querySelector('[role=group]')!.addEventListener('scroll', () => {
+      requestAnimationFrame(() => requestAnimationFrame(() => {
+        document.getElementById('chat-messages-222-8')!.outerHTML = '<li id="chat-messages-222-10">Loaded</li>';
+      }));
+    }, { once: true });
+  });
+  const result = await newer();
+  assert.ok(!('toolResult' in result) && result.content[0].type === 'text');
+  assert.deepEqual(JSON.parse(result.content[0].text), { ...channel, messages: [
+    expected.messages[0], { id: '10', author: null, timestamp: null, content: 'Loaded' },
+  ] });
+});
+
+test('a newly visible preview is captured without scrolling a second time', async () => {
+  await page.setContent(moving.replace('id="message-accessories-8">', `id="message-accessories-8">
+    <div class="imageWrapper_test"><img alt="sample" src="https://media.discordapp.net/attachments/222/8/sample.png"></div>`));
+  const result = await newer();
+  assert.ok(!('toolResult' in result) && result.content[0].type === 'text');
+  assert.equal(result.content[1].type, 'image');
+  assert.deepEqual(JSON.parse(result.content[0].text), { ...channel, messages: [expected.messages[0], {
+    ...expected.messages[1], media: ['sample'], previews: [{ position: 1, block_index: 1, frame_count: 1, kind: 'image' }],
+  }] });
+  assert.equal(await page.locator('[role=group]').evaluate(pane => pane.scrollTop), 80);
+});
+
+test('a verification dialog appearing during a step blocks the new view without replay', async () => {
+  await page.setContent(moving);
+  await page.evaluate(() => {
+    document.querySelector('[role=group]')!.addEventListener('scroll', () => {
+      document.body.insertAdjacentHTML('beforeend', '<div role="alertdialog" aria-label="Verify account">Review</div>');
+    }, { once: true });
+  });
+  const result = await newer();
+  assert.ok(!('toolResult' in result) && result.content[0].type === 'text');
+  assert.equal(result.isError, true);
+  assert.match(result.content[0].text, /Verify account/);
+  assert.doesNotMatch(result.content[0].text, /First|Second/);
+  assert.equal(await page.locator('[role=group]').evaluate(pane => pane.scrollTop), 80);
+});
+
+test('a reverted step reports failure instead of returning the original rows', async () => {
+  await page.setContent(moving);
+  await page.locator('[role=group]').evaluate(pane => {
+    pane.addEventListener('scroll', () => { pane.scrollTop = 0; }, { once: true });
+  });
+  const result = await newer();
+  assert.equal(result.isError, true);
+  assert.equal(await page.locator('[role=group]').evaluate(pane => pane.scrollTop), 0);
+});
+
+test('a late Nitro offer is dismissed while replacement rows finish mounting', async () => {
+  await page.setContent(moving);
+  await page.locator('[role=group]').evaluate(pane => {
+    pane.addEventListener('scroll', () => {
+      document.body.insertAdjacentHTML('beforeend', `<div role="dialog" aria-label="Try Nitro">
+        <button aria-label="Dismiss" onclick="this.parentElement.remove()">Dismiss</button></div>`);
+      const row = document.getElementById('message-content-8')!;
+      requestAnimationFrame(() => requestAnimationFrame(() => {
+        row.textContent = 'Loading';
+        requestAnimationFrame(() => { row.textContent = 'Loaded'; });
+      }));
+    }, { once: true });
+  });
+  const result = await newer();
+  assert.ok(!('toolResult' in result) && result.content[0].type === 'text');
+  assert.equal(result.isError, undefined, result.content[0].text);
+  assert.equal(JSON.parse(result.content[0].text).messages[1].content, 'Loaded');
+  assert.equal(await page.locator('[role=dialog]').count(), 0);
+  assert.equal(await page.locator('[role=group]').evaluate(pane => pane.scrollTop), 80);
+});

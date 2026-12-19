@@ -1,4 +1,5 @@
 import type { Page } from 'playwright-core';
+import { unobstructed } from './dialogs.ts';
 import { timelineMedia } from './media.ts';
 import { readMessages, timeline } from './messages.ts';
 import { channelSelectors, readSidebar } from './navigation.ts';
@@ -13,12 +14,7 @@ function currentView({ guildTree, guild, sidebar, readable, category, timeline, 
   const { server_id } = args;
   const prefix = `/channels/${server_id}/`;
   if (location.origin !== 'https://discord.com' || !location.pathname.startsWith(prefix) ||
-      document.querySelector('[role="dialog"], [role="alertdialog"], dialog[open], form input[type="password"]') ||
-      !document.querySelector(`${guildTree} [role="treeitem"]`)?.checkVisibility()) return null;
-  // Native selectors don't pierce shadow roots. Defer to Playwright's
-  // dialog checks if any part of the page needs shadow traversal.
-  const walker = document.createTreeWalker(document, NodeFilter.SHOW_ELEMENT);
-  while (walker.nextNode()) if ((walker.currentNode as Element).shadowRoot) return null;
+      !unobstructed() || !document.querySelector(`${guildTree} [role="treeitem"]`)?.checkVisibility()) return null;
 
   const servers = document.querySelectorAll(`${guildTree} ${guild}[data-list-item-id="guildsnav___${server_id}"]`);
   const panels = document.querySelectorAll(sidebar);
@@ -73,6 +69,7 @@ function currentView({ guildTree, guild, sidebar, readable, category, timeline, 
 // Playwright serializes only the evaluated function, not its imports. Bundle
 // the same local readers used on the slow path once. All data travels as args.
 const evaluateView = new Function('input', `"use strict";
+  ${unobstructed}
   ${readSidebar}
   ${readMessages}
   ${timelineMedia}

@@ -4,7 +4,8 @@ import type { Page } from 'playwright-core';
 import { z } from 'zod';
 import { withDialogs } from './dialogs.ts';
 import { listChannels, listServers } from './navigation.ts';
-import { forgetJump, openResult, readChannel, scrollChannel, searchServer } from './messages.ts';
+import { conversation, forgetJump, openResult, readChannel, readRememberedResult, scrollChannel, searchServer } from './messages.ts';
+import { stepNewer } from './step.ts';
 import { readCurrentView } from './snapshot.ts';
 
 const id = z.string().regex(/^\d{1,20}$/, 'Expected a numeric Discord ID as a string');
@@ -36,7 +37,7 @@ export function createServer(
   function tool<Shape extends z.ZodRawShape>(
     name: string, description: string, inputSchema: z.ZodObject<Shape, z.core.$strict>,
     action: (page: Page, args: z.output<typeof inputSchema>, signal: AbortSignal) =>
-      Promise<Record<string, unknown> & { images?: ImageContent[] }>,
+      Promise<string | (Record<string, unknown> & { images?: ImageContent[] })>,
     snapshot?: (page: Page, args: z.output<typeof inputSchema>) => Promise<string | null>,
   ) {
     server.registerTool<never, typeof inputSchema>(name, { description, inputSchema }, async (args, { signal }) => {
@@ -56,7 +57,9 @@ export function createServer(
           await openDiscord?.(page);
           if (new URL(page.url()).origin !== 'https://discord.com') throw Error('Discord Web is not open. Reconnect the MCP.');
           signal.throwIfAborted();
-          const { images = [], ...result } = await withDialogs(page, () => action(page, args, signal));
+          const output = await withDialogs(page, () => action(page, args, signal));
+          if (typeof output === 'string') return { content: [{ type: 'text' as const, text: output }] };
+          const { images = [], ...result } = output;
           return { content: [{ type: 'text' as const, text: JSON.stringify(result) }, ...images] };
         });
       } catch (error) {
@@ -86,7 +89,14 @@ export function createServer(
   tool('read_channel', 'Open a text or announcement channel and read visible messages with up to three inline image or GIF previews. Opening a channel can mark it read.',
     channel, readChannel, readCurrentView);
   tool('scroll_channel', 'Scroll the open channel one screen toward older or newer messages and read the new view with inline media previews.',
-    scroll, scrollChannel, readCurrentView);
+    scroll, async (page, args, signal) => {
+      if (args.direction === 'newer') {
+        const step = await stepNewer(page, args, signal);
+        if (step === 'moved') return conversation(page, args.server_id, args.channel_id);
+        if (step !== null) return step;
+      }
+      return scrollChannel(page, args);
+    }, readCurrentView);
   tool('search_server', 'Search one open server using the Discord search bar. Use native syntax, e.g. in:announcements update. Returns the current page, not a complete history.',
     search, async (page, args, signal) => {
       searches.delete(page);
@@ -102,6 +112,10 @@ export function createServer(
         throw Error('Run search_server again and select a message from its results.');
       }
       return openResult(page, args, signal);
+    }, (page, args) => {
+      const search = searches.get(page);
+      return search?.server === args.server_id && search.ids.has(args.message_id)
+        ? readRememberedResult(page, args) : Promise.resolve(null);
     });
   return server;
 }

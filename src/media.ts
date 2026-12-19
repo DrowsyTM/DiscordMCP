@@ -212,15 +212,24 @@ export function timelineMedia(list: Element, channelId: string) {
     const deadline = performance.now() + timeout;
     const initial = clippedGeometry(hit);
     if (!initial) return;
-    for (let i = 0; i < 2; i++) {
-      const { promise, resolve } = Promise.withResolvers<boolean>();
-      const frame = requestAnimationFrame(() => resolve(true));
-      const timer = setTimeout(() => resolve(false), deadline - performance.now());
-      const painted = await promise;
-      clearTimeout(timer);
-      cancelAnimationFrame(frame);
-      const current = painted && clippedGeometry(hit);
-      if (!current || current.some((value, index) => value !== initial[index])) return;
+    // A neighboring upload can mount without moving the hit or changing
+    // any text or image labels. Invalidate the whole observation in that case.
+    let changed = false;
+    const observer = new MutationObserver(() => { changed = true; });
+    observer.observe(list, { childList: true, subtree: true, attributeFilter: ['src', 'srcset', 'hidden'] });
+    try {
+      for (let i = 0; i < 2; i++) {
+        const { promise, resolve } = Promise.withResolvers<boolean>();
+        const frame = requestAnimationFrame(() => resolve(true));
+        const timer = setTimeout(() => resolve(false), deadline - performance.now());
+        const painted = await promise;
+        clearTimeout(timer);
+        cancelAnimationFrame(frame);
+        const current = painted && !changed && clippedGeometry(hit);
+        if (!current || current.some((value, index) => value !== initial[index])) return;
+      }
+    } finally {
+      observer.disconnect();
     }
     // Bind and inspect in the same turn as the last geometry check. Never
     // carry permission to ignore the flash across a browser round trip.
@@ -282,11 +291,11 @@ export async function readConversation(
     const settleBy = performance.now() + (around ? 2500 : 400);
     // The target can already be present before Discord paints the jump.
     const paintBy = performance.now() + 100;
-    if (around && onSettled && !options.repeat) {
+    if (around && !options.repeat) {
       const omissions = await state.evaluate((s, { hit, timeout }) => s.clippedJump(hit, timeout),
         { hit: around, timeout: settleBy - performance.now() });
       if (omissions) {
-        await onSettled();
+        await onSettled?.();
         for (const { id, position, omitted } of omissions) (posts.get(id)!.previews ??= []).push({ position, omitted });
         return { messages, images: [] };
       }

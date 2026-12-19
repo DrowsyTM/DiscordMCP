@@ -2,6 +2,15 @@ import type { Page } from 'playwright-core';
 
 export const visibleDialogs = '[role="dialog"]:visible, [role="alertdialog"]:visible, dialog[open]:visible';
 
+// Runs inside snapshots. Delegate ambiguous views to Playwright, whose
+// selectors also see dialogs in open shadow roots.
+export function unobstructed() {
+  if (document.querySelector('[role="dialog"], [role="alertdialog"], dialog[open], form input[type="password"]')) return false;
+  const walker = document.createTreeWalker(document, NodeFilter.SHOW_ELEMENT);
+  while (walker.nextNode()) if ((walker.currentNode as Element).shadowRoot) return false;
+  return true;
+}
+
 // Classify and activate the same element in one pass. A re-render must not
 // retarget an earlier Close decision to the next dialog in a stack.
 function inspectDialogs(dialogs: HTMLElement[]) {
@@ -32,13 +41,18 @@ function inspectDialogs(dialogs: HTMLElement[]) {
   return { dismissed: true } as const;
 }
 
+export async function checkDialogs(page: Page) {
+  const dialogs = page.locator(visibleDialogs);
+  const state = await dialogs.evaluateAll(inspectDialogs);
+  if (state?.dismissed) await dialogs.first().waitFor({ state: 'hidden' });
+  else if (state) throw blocker(state.title);
+}
+
 export async function withDialogs<T>(page: Page, action: () => Promise<T>) {
   const dialogs = page.locator(visibleDialogs);
   const first = dialogs.first();
   const inspect = () => dialogs.evaluateAll(inspectDialogs);
-  const state = await inspect();
-  if (state?.dismissed) await first.waitFor({ state: 'hidden' });
-  else if (state) throw blocker(state.title);
+  await checkDialogs(page);
 
   // Playwright rechecks the overlay before clicks, including one that was
   // intercepted after the action started. Never replay a whole tool call.

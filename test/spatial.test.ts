@@ -60,6 +60,41 @@ test('a bottom text jump can report exact clipped and placeholder omissions duri
   ]);
 });
 
+test('a newly mounted neighboring tile invalidates the sampled omissions', async t => {
+  const state = await discover();
+  t.after(() => state.dispose());
+  const result = await state.evaluate(s => {
+    requestAnimationFrame(() => {
+      const area = document.querySelector('#message-accessories-1')!;
+      const tile = area.lastElementChild!.cloneNode(true) as HTMLElement;
+      tile.style.cssText = 'position:absolute;left:0;top:120px';
+      area.append(tile);
+    });
+    return s.clippedJump('2', 2500);
+  });
+  assert.equal(result, undefined);
+});
+
+test('widening a text hit returns clipped neighbors while the highlight is still active', async () => {
+  await show();
+  const args = { server_id: '111', message_id: '2', radius: 0 };
+  const signal = new AbortController().signal;
+  await openResult(page, args, signal);
+  // Exercise a real browser fade against the server's independent settle
+  // deadline. Freezing the page clock would also freeze geometry sampling.
+  await page.evaluate(() => {
+    document.querySelector('#message-content-2')!.textContent = 'Edited';
+    const flash = document.querySelector('.flashOverlay_test')!;
+    flash.animate([{ opacity: 1 }, { opacity: 0 }], 1500).onfinish = () => flash.remove();
+  });
+  const result = await openResult(page, { ...args, radius: 3 }, signal);
+  assert.equal(await page.locator('.flashOverlay_test').count(), 1);
+  assert.equal(result.messages[1].content, 'Edited');
+  assert.deepEqual(result.messages[0].previews, [
+    { position: 1, omitted: 'unavailable' }, { position: 2, omitted: 'outside_view' }
+  ]);
+});
+
 test('a sibling highlight identifies only the row whose bounds it covers exactly', async t => {
   const state = await discover();
   t.after(() => state.dispose());
