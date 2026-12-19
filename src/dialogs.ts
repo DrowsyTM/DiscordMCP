@@ -1,6 +1,6 @@
 import type { Page } from 'playwright-core';
 
-const visibleDialogs = '[role="dialog"]:visible, [role="alertdialog"]:visible, dialog[open]:visible';
+export const visibleDialogs = '[role="dialog"]:visible, [role="alertdialog"]:visible, dialog[open]:visible';
 
 // Classify and activate the same element in one pass. A re-render must not
 // retarget an earlier Close decision to the next dialog in a stack.
