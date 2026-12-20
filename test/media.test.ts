@@ -177,6 +177,20 @@ test('a different message overlapping even a corner blocks the preview', async (
   assert.equal((await read(0)).messages[0].previews?.[0].omitted, 'hidden');
 });
 
+test('a bare timeline row covering a corner blocks the preview without an article role', async () => {
+  await show(row(10, tile(1, 'blue.png')));
+  await page.locator('img').evaluate(img => {
+    const { x, y } = img.getBoundingClientRect();
+    const other = document.createElement('li');
+    other.id = 'chat-messages-222-11';
+    other.style.cssText = `position:fixed;top:${y}px;left:${x}px;width:8px;height:8px;background:red;pointer-events:none`;
+    document.querySelector('ol')!.append(other);
+  });
+  const { messages } = await read(0);
+  assert.deepEqual(messages.map(m => m.id), ['10', '11']);
+  assert.deepEqual(messages[0].previews, [{ position: 1, omitted: 'hidden' }]);
+});
+
 test('fractional mosaic rounding keeps only complete visible pixels', async () => {
   await show(row(10, `<div style="height:47.45px;overflow:hidden">${tile(1, 'blue.png')}</div>`));
   const { images } = await read(1);
@@ -246,6 +260,43 @@ test('a photo concealed as Chromium returns its pixels is not released', async t
   assert.deepEqual((await read(0)).messages[0].previews, [{ position: 1, omitted: 'hidden' }]);
 });
 
+test('a shadow dialog appearing during settlement hides only the photo it overlaps', async () => {
+  const marker = '<span class="imagePlaceholder_test" style="display:block;height:1px"></span>';
+  await show(row(10, photo.replace('</div>', `${marker}</div>`) + tile(2, 'red.png')));
+  await page.locator('.imagePlaceholder_test').evaluate(marker => {
+    const visible = marker.checkVisibility.bind(marker);
+    marker.checkVisibility = options => {
+      const { x, y } = document.querySelector('img')!.getBoundingClientRect();
+      queueMicrotask(() => {
+        marker.remove();
+        const root = document.body.appendChild(document.createElement('div')).attachShadow({ mode: 'open' });
+        const dialog = root.appendChild(document.createElement('div'));
+        dialog.setAttribute('role', 'dialog');
+        dialog.style.cssText = `position:fixed;top:${y}px;left:${x}px;width:8px;height:8px;background:red;pointer-events:none`;
+      });
+      return visible(options);
+    };
+  });
+  const { messages } = await read(1);
+  assert.deepEqual(messages[0].previews, [{ position: 1, omitted: 'hidden' }, still(2, 1)]);
+});
+
+test('a late dialog in an open shadow root blocks even a corner of a Chromium photo', async t => {
+  const session = await captureSession(t);
+  const send = session.send.bind(session);
+  t.mock.method(session, 'send', async (...args: Parameters<typeof send>) => {
+    await page.locator('img').evaluate(img => {
+      const { x, y } = img.getBoundingClientRect();
+      const root = document.body.appendChild(document.createElement('div')).attachShadow({ mode: 'open' });
+      const dialog = root.appendChild(document.createElement('div'));
+      dialog.setAttribute('role', 'alertdialog');
+      dialog.style.cssText = `position:fixed;top:${y}px;left:${x}px;width:8px;height:8px;background:red;pointer-events:none`;
+    });
+    return send(...args);
+  });
+  assert.deepEqual((await read(0)).messages[0].previews, [{ position: 1, omitted: 'hidden' }]);
+});
+
 test('an oversized Chromium response cannot include adjacent pixels', async t => {
   const session = await captureSession(t);
   const send = session.send.bind(session);
@@ -270,6 +321,57 @@ test('a hidden first copy cannot displace the visible attachment', async () => {
   await show(row(10, tile(1, 'blue.png').replace('<img', `<img hidden src="${attachments}/1/lime.png"><img`)));
   const { images } = await read(1);
   assert.deepEqual(images.get(1)?.data.subarray(0, 3), Buffer.from([0, 0, 255]));
+});
+
+const loading = `<div class="imageWrapper_test" style="width:48px;height:48px"><div class="loadingOverlay_test"></div></div>`;
+
+test('an empty loading wrapper reserves a gallery position but unrelated overlays do not', async () => {
+  const ready = tile(2, 'blue.png', '<div class="loadingOverlay_test"></div>');
+  await show(row(10, `<div class="mosaicItem_test">${loading}</div>${ready}`) +
+    row(11, `<div class="loadingOverlay_test"></div><div class="imageWrapper_test"></div>
+      <div class="embedFull_test">${loading}</div>${ready.replace('/attachments/', '/avatars/')}`, 'text'));
+  const { messages } = await read(1);
+  assert.deepEqual(messages[0].previews, [{ position: 1, omitted: 'unavailable' }, still(2, 1)]);
+  assert.equal(messages[1].previews, undefined);
+});
+
+test('a selected channel cannot return a captionless loading wrapper as a text-only snapshot', async () => {
+  await show(row(10, loading));
+  await page.evaluate(() => {
+    document.querySelector('[aria-selected]')!.outerHTML = `<div role="tree" data-list-id="guildsnav">
+      <div data-dnd-name="Server"><div role="treeitem" data-list-item-id="guildsnav___111" aria-selected="true">Server</div></div>
+    </div>`;
+    document.querySelector('nav')!.outerHTML = `<nav aria-label="Server (server)"><div id="channels">
+      <a href="/channels/111/222" aria-label="chat (text channel)" aria-current="page">chat</a>
+    </div></nav>`;
+  });
+  assert.deepEqual((await read(0)).messages[0].previews, [{ position: 1, omitted: 'unavailable' }]);
+});
+
+test('loading wrappers can acquire pixels and labels in place, but not from a replacement tile', async () => {
+  await show(row(10, loading + loading));
+  await page.evaluate(async src => {
+    const image = new Image();
+    image.alt = 'arrived';
+    image.src = src;
+    await image.decode();
+    const [first, second] = document.querySelectorAll('.imageWrapper_test');
+    const visible = first.checkVisibility.bind(first);
+    first.checkVisibility = options => {
+      first.checkVisibility = visible;
+      queueMicrotask(() => {
+        first.append(image);
+        const replacement = first.cloneNode(true) as HTMLElement;
+        replacement.querySelector('img')!.alt = 'replacement';
+        second.replaceWith(replacement);
+      });
+      return visible(options);
+    };
+  }, `${attachments}/1/red.png`);
+  const { messages, images } = await read(1);
+  assert.deepEqual(messages[0].media, ['arrived', 'replacement']);
+  assert.deepEqual(messages[0].previews, [still(1, 1), { position: 2, omitted: 'unavailable' }]);
+  assert.deepEqual(images.get(1)?.data.subarray(0, 3), Buffer.from([255, 0, 0]));
 });
 
 test('unloaded tiles retain their gallery positions and can settle in place', async () => {

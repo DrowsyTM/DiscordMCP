@@ -97,7 +97,7 @@ test('replaced nodes, moved rows, scrolling back and selecting another hit requi
   await page.locator('main').evaluate(el => { el.style.paddingTop = '5px'; });
   await open();
   assert.equal(await page.title(), '1111');
-  await scrollChannel(page, { server_id: '111', channel_id: '222', direction: 'newer' });
+  await scrollChannel(page, { server_id: '111', channel_id: '222', direction: 'newer' }, signal);
   await page.locator('main div').first().evaluate(el => { el.scrollTop = 0; });
   await open();
   assert.equal(await page.title(), '11111');

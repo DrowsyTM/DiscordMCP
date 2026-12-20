@@ -149,14 +149,123 @@ async function searchPanel(body: string, onSubmit = '') {
   return result;
 }
 
-test('unresolved search filters never submit a broader query', async () => {
+test('unresolved search filters never submit a broader query and a correction can run immediately', async () => {
   await page.setContent(sidebar.replace('<a href', '<a aria-current="page" href') + `<title>idle</title>
     <div role="combobox" aria-label="Search Server" aria-controls="menu" contenteditable="true"></div>
-    <div id="menu"><div role="option" onclick="document.title='submitted'">Search for in:work</div></div>`);
+    <button role="button" onclick="this.previousElementSibling.textContent=''">Clear</button>
+    <div id="menu"><div role="option" onclick="document.title='submitted';document.querySelector('section').hidden=false">Search for</div></div>
+    <section aria-label="Search Results" hidden><header><span role="status">0 Results</span></header></section>`);
+  await page.locator('[role=combobox]').evaluate(field => {
+    field.addEventListener('input', () => {
+      field.innerHTML = '<div class="searchFilter_test">in:</div><div>work</div>';
+    }, { once: true });
+  });
   const result = await callTool('search_server', { server_id: serverId, query: 'in:work' });
   assert.equal(result.isError, true);
   assert.match(result.text, /did not resolve/);
   assert.equal(await page.title(), 'idle');
+  const correction = await callTool('search_server', { server_id: serverId, query: 'work' });
+  assert.equal(correction.isError, undefined, correction.text);
+  assert.equal(await page.title(), 'submitted');
+  assert.equal(await page.locator('[role=combobox]').innerText(), 'work');
+});
+
+test('search waits for native on: and during: date filters before selecting the menu option', async () => {
+  for (const date of ['on:', 'during:']) {
+    await page.setContent(sidebar.replace('<a href', '<a aria-current="page" href') + `<title></title>
+      <div role="combobox" aria-label="Search Server" aria-controls="menu" contenteditable="true"></div>
+      <div id="menu"><div role="option">Search for</div></div>
+      <section aria-label="Search Results" hidden><header><span role="status">0 Results</span></header></section>
+      <script>{
+        const field = document.querySelector('[role=combobox]');
+        field.oninput = () => setTimeout(() => {
+          field.innerHTML = '<span class="searchFilter_test">${date}</span><span class="searchAnswer_test">2026-12-16</span>';
+        }, 150);
+        document.querySelector('[role=option]').onclick = () => {
+          document.title += field.querySelector('.searchAnswer_test') ? 'date' : 'broad';
+          document.querySelector('section').hidden = false;
+        };
+      }</script>`);
+    const result = await callTool('search_server', { server_id: serverId, query: `${date}2026-12-16` });
+    assert.equal(await page.title(), 'date');
+    assert.equal(result.isError, undefined, result.text);
+  }
+});
+
+test('a resolved date without the requested keyword cannot submit a broader search', async () => {
+  await page.setContent(sidebar.replace('<a href', '<a aria-current="page" href') + `<title>idle</title>
+    <div role="combobox" aria-label="Search Server" aria-controls="menu" contenteditable="true"></div>
+    <div id="menu"><div role="option" onclick="document.title='submitted'">Search for</div></div>`);
+  await page.locator('[role=combobox]').evaluate(field => {
+    field.addEventListener('input', () => {
+      field.innerHTML = '<span class="searchFilter_test">on:</span><span class="searchAnswer_test">2026-12-16</span>';
+    });
+  });
+  const result = await callTool('search_server', { server_id: serverId, query: 'on:2026-12-16 release' });
+  assert.equal(result.isError, true);
+  assert.equal(await page.title(), 'idle');
+});
+
+test('a search with a nonbreaking separator can be replaced after switching channels in the same server', async () => {
+  await page.setContent(sidebar.replace('<a href', '<a aria-current="page" href') + `<title></title>
+    <div role="combobox" aria-label="Search Server" aria-controls="menu" contenteditable="true"></div>
+    <button role="button" onclick="this.previousElementSibling.textContent=''; document.querySelector('section').remove()">Clear</button>
+    <div id="menu"><div role="option">Search for</div></div>`);
+  await page.locator('[role=option]').evaluate(option => {
+    option.addEventListener('click', () => {
+      document.title += 'S';
+      document.body.insertAdjacentHTML('beforeend',
+        '<section aria-label="Search Results"><header><span role="status">0 Results</span></header></section>');
+    });
+  });
+  for (const query of ['first\u00a0term', 'second']) {
+    if (query === 'second') await page.locator('nav a').evaluate(link => {
+      link.setAttribute('href', link.getAttribute('href')!.replace(/\/\d+$/, '/55'));
+    });
+    const result = await callTool('search_server', { server_id: serverId, query });
+    assert.equal(result.isError, undefined, result.text);
+  }
+  assert.equal(await page.title(), 'SS');
+});
+
+for (const change of ['edit', 'restore', 'replace']) test(`a manual ${change} invalidates ownership with results open`, async () => {
+  await searchPanel('<header><span role="status">0 Results</span></header>');
+  const box = page.locator('[role=combobox]');
+  await box.evaluate(field => {
+    field.insertAdjacentHTML('afterend', `<button role="button" onclick="document.title='cleared'">Clear</button>`);
+  });
+  if (change === 'replace') await box.evaluate(field => field.replaceWith(field.cloneNode(true)));
+  else {
+    await box.fill('my next search');
+    if (change === 'restore') await box.fill('example');
+  }
+  const result = await callTool('search_server', { server_id: serverId, query: 'other' });
+  assert.match(result.text, /unfinished search/);
+  assert.equal(await page.title(), 'S');
+  assert.equal(await box.innerText(), change === 'edit' ? 'my next search' : 'example');
+});
+
+test('a rejected search preserves manual drafts, user edits and a changed scope', async () => {
+  for (const change of ['prefilled', 'edited', 'focus', 'scope']) {
+    await page.setContent(sidebar.replace('<a href', '<a aria-current="page" href') + `<title>idle</title>
+      <div role="combobox" aria-label="Search Server" aria-controls="menu" contenteditable="true">${change === 'prefilled' ? 'my draft' : ''}</div>
+      <button role="button" onclick="this.previousElementSibling.textContent=''">Clear</button>
+      <div id="menu"><div role="option" onclick="document.title='submitted'">Search for</div></div>
+      <textarea>chat</textarea>`);
+    await page.locator('[role=combobox]').evaluate((field, change) => {
+      field.addEventListener('input', () => {
+        if (change === 'edited') field.textContent = 'my edit';
+        if (change === 'focus') document.querySelector('textarea')!.focus();
+        if (change === 'scope') document.querySelector('nav a')!.setAttribute('href', '/channels/100000000000000001/55');
+      }, { once: true });
+    }, change);
+    const result = await callTool('search_server', { server_id: serverId, query: 'in:work' });
+    assert.equal(result.isError, true);
+    assert.equal(await page.title(), 'idle');
+    assert.equal(await page.locator('textarea').inputValue(), 'chat');
+    assert.equal(await page.locator('[role=combobox]').innerText(),
+      change === 'prefilled' ? 'my draft' : change === 'edited' ? 'my edit' : 'in:work');
+  }
 });
 
 const firstHit = `<div role="article" id="search-result-91">First</div>`;
@@ -389,6 +498,9 @@ test('a visible result is activated once, then wider reads reflect edits, attach
   const withMedia = await open(10);
   assert.deepEqual(withMedia.content.map(item => item.type), ['text', 'image']);
   assert.equal(await page.title(), 'JJ');
+  const boundary = await callTool('scroll_channel', { server_id: serverId, channel_id: channelId, direction: 'older' });
+  assert.deepEqual(boundary.content.map(item => item.type), ['text', 'image']);
+  assert.deepEqual(JSON.parse(boundary.text).can_scroll, { older: false, newer: false });
   const interim = await read();
   assert.deepEqual(interim.content.map(item => item.type), ['text', 'image']);
   await page.locator('#message-accessories-1 img').evaluate(el => { el.setAttribute('style', 'filter: invert(1)'); });

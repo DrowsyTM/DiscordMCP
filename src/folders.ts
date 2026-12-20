@@ -1,9 +1,11 @@
-import type { JSHandle, Page } from 'playwright-core';
+import type { JSHandle, Locator, Page } from 'playwright-core';
 import { unobstructed, visibleDialogs } from './dialogs.ts';
 
 export const guildTree = '[role="tree"][data-list-id="guildsnav"]';
 export const guild = '[data-dnd-name] > div[role="treeitem"][data-list-item-id^="guildsnav___"][aria-selected]:not([aria-expanded])';
 const folder = '[role="treeitem"][aria-owns^="folder-items-"][aria-expanded]';
+const loading = '[aria-busy="true"], [aria-owns^="folder-items-"]:not([aria-expanded])';
+const rail = { guildTree, guild, folder, loading };
 
 async function readResult<T>(result: JSHandle<T>) {
   try {
@@ -13,20 +15,51 @@ async function readResult<T>(result: JSHandle<T>) {
   }
 }
 
-async function closedFolders(page: Page, target?: string, signal?: AbortSignal) {
-  // The Home button and empty tree mount before the joined servers.
-  const result = await page.waitForFunction(({ guildTree, guild, folder, target }) => {
-    const tree = document.querySelector(guildTree);
-    if (!tree?.querySelector(`${guild}, ${folder}`)) return;
-    if (target && tree.querySelector(target)) return { found: true, closed: [], total: 0 };
-    const folders = tree.querySelectorAll(folder);
-    const closed: string[] = [];
-    for (const item of folders) {
-      if (item.ariaExpanded === 'false') closed.push(item.getAttribute('aria-owns')!);
+function readFolders({ guildTree, guild, folder, loading, target, opened, total, allowEmpty }: typeof rail & {
+  target?: string; opened?: string[]; total: number; allowEmpty?: boolean;
+}) {
+  const trees = document.querySelectorAll(guildTree);
+  if (trees.length !== 1) return;
+  const tree = trees[0];
+  const hit = target && tree.querySelector(target);
+  if (hit) return { found: true as const, group: hit.closest('[id^="folder-items-"]')?.id, closed: [], total: 0 };
+  if (tree.ariaBusy === 'true' || tree.querySelector(loading)) return;
+  const folders = tree.querySelectorAll(folder);
+  if (folders.length < total) return;
+  if (!folders.length) {
+    for (const item of tree.querySelectorAll<HTMLElement>(guild)) {
+      if (/^guildsnav___\d+$/.test(item.dataset.listItemId!)) {
+        return { found: false as const, closed: [], total: 0, empty: false };
+      }
     }
-    return { found: false, closed, total: folders.length };
-  }, { guildTree, guild, folder, target }, { signal });
-  return readResult(result);
+    if (allowEmpty && tree.querySelector(`${guild}[data-list-item-id="guildsnav___home"]`)) {
+      return { found: false as const, closed: [], total: 0, empty: true };
+    }
+    return;
+  }
+  const closed: string[] = [];
+  let pending = false;
+  for (const toggle of folders) {
+    const group = toggle.getAttribute('aria-owns')!;
+    if (toggle.ariaExpanded === 'false' && !opened?.includes(group)) closed.push(group);
+    else if (target && (toggle.ariaExpanded !== 'true' || !tree.querySelector(`[id="${CSS.escape(group)}"] ${guild}`))) pending = true;
+  }
+  if (closed.length || !pending) return { found: false as const, closed, total: folders.length, empty: false };
+}
+
+async function closedFolders(page: Page, total: number, search?: Expansion) {
+  const input = { ...rail, target: search?.target, opened: search?.opened, total };
+  try {
+    return await readResult(await page.waitForFunction(readFolders, input, { signal: search?.signal }));
+  } catch (error) {
+    // Home mounts first and has no separate empty-account marker. Give guilds
+    // the normal view deadline, then accept only a still-idle Home-only rail.
+    if (total || !(error instanceof Error && error.name === 'TimeoutError')) throw error;
+    search?.signal?.throwIfAborted();
+    const state = await page.evaluate(readFolders, { ...input, allowEmpty: true });
+    if (!state?.empty) throw error;
+    return state;
+  }
 }
 
 type Expansion = { target?: string; signal?: AbortSignal; opened: string[] };
@@ -94,67 +127,51 @@ async function setExpanded(page: Page, groups: string[], expanded: boolean, sear
   }
 }
 
-export async function discover(page: Page, serverId: string, signal: AbortSignal, hint?: string) {
+export async function discover(
+  page: Page, serverId: string, signal: AbortSignal, hint?: string, select?: (item: Locator) => Promise<void>,
+) {
   const selector = `${guild}[data-list-item-id="guildsnav___${serverId}"]`;
   const target = page.locator(guildTree).locator(selector);
-  const { found, closed, total } = await closedFolders(page, selector, signal);
-  if (found) return target;
-
-  // Try the hint once. Its old contents may never mount, so don't wait for them.
-  const index = hint ? closed.indexOf(hint) : -1;
-  if (index > 0) closed.unshift(...closed.splice(index, 1));
   const opened: string[] = [];
+  const search = { target: selector, signal, opened };
+  let total = 0;
   let keep: string | undefined;
   try {
-    let groups = closed;
+    // A render can add more closed folders while earlier ones expand.
     for (;;) {
-      await setExpanded(page, groups, true, { target: selector, signal, opened });
-      signal.throwIfAborted();
-      const result = await page.waitForFunction(({ guildTree, guild, folder, selector, total, opened }) => {
-        const tree = document.querySelector(guildTree);
-        if (!tree?.querySelector(`${guild}, ${folder}`)) return;
-        const hit = tree.querySelector(selector);
-        if (hit) return { found: true as const, group: hit.closest('[id^="folder-items-"]')?.id };
-        // The rail can gain closed folders during expansion. Never click a
-        // previously activated control again while its contents are pending.
-        const folders = tree.querySelectorAll(folder);
-        if (folders.length < total) return;
-        const more: string[] = [];
-        let pending = false;
-        for (const toggle of folders) {
-          const group = toggle.getAttribute('aria-owns')!;
-          if (toggle.ariaExpanded === 'false' && !opened.includes(group)) more.push(group);
-          else if (toggle.ariaExpanded !== 'true' || !tree.querySelector(`[id="${CSS.escape(group)}"] ${guild}`)) pending = true;
-        }
-        if (more.length || !pending) return { found: false as const, more };
-      }, { guildTree, guild, folder, selector, total, opened }, { signal });
-      const hit = await readResult(result);
+      const hit = await closedFolders(page, total, search);
       signal.throwIfAborted();
       if (hit.found) {
+        // A cancelled selection must not leave a newly exposed target open.
+        if (select) await select(target);
         keep = hit.group;
         return target;
       }
-      if (!hit.more.length) throw new Error(`Server ${serverId} is not in the joined server list.`);
-      groups = hit.more;
+      if (!hit.closed.length) throw new Error(`Server ${serverId} is not in the joined server list.`);
+      // Try the hint once. Its old contents may never mount, so don't wait for them.
+      const index = hint ? hit.closed.indexOf(hint) : -1;
+      if (index > 0) hit.closed.unshift(...hit.closed.splice(index, 1));
+      hint = undefined;
+      total = hit.total;
+      await setExpanded(page, hit.closed, true, search);
     }
   } finally {
     await setExpanded(page, opened.filter(group => group !== keep), false);
   }
 }
 
-const rail = { guildTree, guild, folder };
 export type RailServer = { id: string; name: string; group?: string };
 
 // Readiness and extraction must see the same render. An expanded toggle
 // can precede its contents, and Home can precede every numeric guild.
-function readRail({ guildTree, guild, folder, expected }: typeof rail & { expected?: { opened: string[]; total: number } }) {
+function readRail({ guildTree, guild, folder, loading, expected }: typeof rail & { expected?: { opened: string[]; total: number } }) {
   const trees = document.querySelectorAll(guildTree);
   if (trees.length !== 1) return;
   const tree = trees[0];
   if (!expected && (location.origin !== 'https://discord.com' || !location.pathname.startsWith('/channels/') ||
       !tree.querySelector('[role="treeitem"]')?.checkVisibility({ visibilityProperty: true }) || !unobstructed())) return;
 
-  if (tree.ariaBusy === 'true' || tree.querySelector('[aria-busy="true"], [aria-owns^="folder-items-"]:not([aria-expanded])')) return;
+  if (tree.ariaBusy === 'true' || tree.querySelector(loading)) return;
   const mounted = new Map<string, boolean>();
   const more: string[] = [];
   for (const toggle of tree.querySelectorAll(folder)) {
@@ -189,8 +206,7 @@ function readRail({ guildTree, guild, folder, expected }: typeof rail & { expect
     servers.push(group ? { id, name, group } : { id, name });
   }
   for (const ready of mounted.values()) if (!ready) return;
-  // Only the ordinary path can report an empty joined list on a Home-only rail.
-  if (servers.length || (expected && tree.querySelector(guild))) return servers;
+  if (servers.length) return servers;
 }
 
 // Playwright serializes only the evaluated function, not its imports.
@@ -205,7 +221,8 @@ export async function expandedServers(page: Page) {
 }
 
 export async function enumerateServers(page: Page) {
-  const { closed, total } = await closedFolders(page);
+  const { closed, total, empty } = await closedFolders(page, 0);
+  if (empty) return [];
   const opened: string[] = [];
   try {
     let groups = closed;

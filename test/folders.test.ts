@@ -70,6 +70,30 @@ test('an unready folder cannot prove a missing server, and discovery cleans up o
   await assertRestored();
 });
 
+test('a busy folder cannot prove a miss even after its first guild mounts', async () => {
+  await page.setContent(`<div role="tree" data-list-id="guildsnav">
+    <button role="treeitem" aria-expanded="false" aria-owns="folder-items-2">Folder</button>
+    <div id="folder-items-2"></div>
+  </div>`);
+  await page.locator('button').evaluate(button => {
+    const group = button.nextElementSibling!;
+    button.onclick = () => {
+      button.ariaExpanded = 'true';
+      group.ariaBusy = 'true';
+      group.innerHTML = `<div data-dnd-name="First"><div role="treeitem"
+        data-list-item-id="guildsnav___2" aria-selected="false">First</div></div>`;
+      requestAnimationFrame(() => requestAnimationFrame(() => {
+        group.insertAdjacentHTML('beforeend', `<div data-dnd-name="Late"><div role="treeitem"
+          data-list-item-id="guildsnav___4" aria-selected="false">Late</div></div>`);
+        group.ariaBusy = 'false';
+      }));
+    };
+  });
+  const target = await discover(page, '4', new AbortController().signal);
+  assert.equal(await target.innerText(), 'Late');
+  assert.equal(await page.locator('button').getAttribute('aria-expanded'), 'true');
+});
+
 test('replacing all controls on each click still leaves just the original and target folders open', async () => {
   await rail();
   const target = await discover(page, '3', new AbortController().signal);

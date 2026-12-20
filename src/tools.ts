@@ -3,8 +3,7 @@ import type { ImageContent } from '@modelcontextprotocol/sdk/types.js';
 import type { Page } from 'playwright-core';
 import { withDialogs } from './dialogs.ts';
 import { listChannels, listServers, readServerSnapshot } from './navigation.ts';
-import { conversation, forgetJump, openResult, readChannel, readRememberedResult, scrollChannel, searchServer } from './messages.ts';
-import { stepNewer } from './step.ts';
+import { forgetJump, openResult, readChannel, readRememberedResult, scrollChannel, searchServer } from './messages.ts';
 import { readCurrentView } from './snapshot.ts';
 
 const id = z.string().regex(/^\d{1,20}$/, 'Expected a numeric Discord ID as a string');
@@ -53,9 +52,8 @@ export function createServer(
             const text = await snapshot(page, args);
             signal.throwIfAborted();
             if (text !== null) return { content: [{ type: 'text' as const, text }] };
-            // A sidebar or scroll miss may navigate, expand categories or move the pane.
-            // read_channel already checked the scope and may just need a screenshot.
-            if (name !== 'open_result' && name !== 'read_channel') await forgetJump(page);
+            // A boundary read can require a screenshot without moving the pane.
+            if (name !== 'open_result' && name !== 'read_channel' && name !== 'scroll_channel') await forgetJump(page);
           } else if (name !== 'open_result') {
             await forgetJump(page);
           }
@@ -88,33 +86,26 @@ export function createServer(
     });
   }
 
-  tool('list_servers', 'List joined Discord servers by name and ID, including folders. Does not read conversations.', z.strictObject({}),
+  tool('list_servers', 'Find a joined server by name in servers[]. Returns IDs as strings, including servers inside folders. Does not read conversations.', z.strictObject({}),
     async page => ({ servers: await listServers(page) }), readServerSnapshot);
-  tool('list_channels', 'List visible channels and collapsed categories in one server. Set expand_categories to open the categories in the sidebar. Only readable channels support read_channel.',
+  tool('list_channels', 'Find channels by name in channels[] for one server. Only readable channels support read_channel. If a channel is missing and collapsed_categories is nonempty, set expand_categories to open them.',
     channels, listChannels, readCurrentView);
-  tool('read_channel', 'Open a text or announcement channel and read visible messages with up to three inline image or GIF previews. Opening a channel can mark it read.',
+  tool('read_channel', 'For recent posts in a known channel start here. Returns visible messages[] oldest first and up to three previews. Opening can mark it read. can_scroll.newer means room below in the loaded view; false alone does not prove recency.',
     channel, readChannel, async (page, args) => {
       // The next open still has to validate the original panel, hit and scroll position.
       await forgetJump(page, args);
       return readCurrentView(page, args);
     });
-  tool('scroll_channel', 'Scroll the open channel one screen toward older or newer messages and read the new view with inline media previews.',
-    scroll, async (page, args, signal) => {
-      if (args.direction === 'newer') {
-        const step = await stepNewer(page, args, signal);
-        if (step === 'moved') return conversation(page, args.server_id, args.channel_id);
-        if (step !== null) return step;
-      }
-      return scrollChannel(page, args);
-    }, readCurrentView);
-  tool('search_server', 'Search one open server using the Discord search bar. Use native syntax, e.g. in:announcements update. Returns the current page, not a complete history.',
+  tool('scroll_channel', 'Move one screen older or newer in the open channel and read it. Stop when can_scroll is false for that direction. For a distant post use search_server instead of paging through history.',
+    scroll, scrollChannel, readCurrentView);
+  tool('search_server', 'For older posts or specific matches, search one server, e.g. in:announcements update or in:photos on:2026-01-31 has:image. Returns one page of text hits in messages[]. Use messages[].id with open_result only if you need media or more context.',
     search, async (page, args, signal) => {
       searches.delete(page);
       const result = await searchServer(page, args, signal);
       searches.set(page, { server: args.server_id, ids: new Set(result.messages.map(m => m.id)) });
       return result;
     });
-  tool('open_result', 'Jump to a message ID from the current search results and read the surrounding loaded conversation, prioritizing the hit for media previews. Radius is messages per side.',
+  tool('open_result', 'Use Jump for media or context missing from a search hit. Pass a message ID from the current search results. Radius is loaded messages per side; use 0 for just the hit. Prioritizes the hit for media previews.',
     jump, async (page, args, signal) => {
       const lastSearch = searches.get(page);
       if (lastSearch?.server !== args.server_id || !lastSearch.ids.has(args.message_id)) {

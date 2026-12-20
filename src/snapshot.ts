@@ -3,6 +3,7 @@ import { unobstructed } from './dialogs.ts';
 import { timelineMedia } from './media.ts';
 import { readMessages, timeline } from './messages.ts';
 import { channelSelectors, readSidebar } from './navigation.ts';
+import { scrollDirections } from './step.ts';
 import type { ChannelArgs, ListChannelsArgs, ScrollArgs } from './tools.ts';
 
 type Request = ListChannelsArgs | ChannelArgs | ScrollArgs;
@@ -47,8 +48,8 @@ function currentView({ guildTree, guild, sidebar, readable, category, timeline, 
   const list = lists[0];
   const pane = list.closest('[role="group"]');
   if (!pane || !visible(pane)) return null;
-  if ('direction' in args && (args.direction === 'older' ? pane.scrollTop > 0 :
-      pane.scrollTop < pane.scrollHeight - pane.clientHeight - 1)) return null;
+  const can_scroll = scrollDirections(list);
+  if ('direction' in args && can_scroll[args.direction]) return null;
 
   const mediaState = timelineMedia(list, channel_id);
   const messages = readMessages(list, { channelId: channel_id, mediaState, probe: true });
@@ -63,7 +64,7 @@ function currentView({ guildTree, guild, sidebar, readable, category, timeline, 
       (posts.get(item.id)!.previews ??= []).push({ position: item.position, omitted: check.omitted });
     }
   }
-  return JSON.stringify({ server_id, channel_id, messages });
+  return JSON.stringify({ server_id, channel_id, can_scroll, messages });
 }
 
 // Playwright serializes only the evaluated function, not its imports. Bundle
@@ -72,6 +73,7 @@ const evaluateView = new Function('input', `"use strict";
   ${unobstructed}
   ${readSidebar}
   ${readMessages}
+  ${scrollDirections}
   ${timelineMedia}
   return (${currentView})(input);
 `) as typeof currentView;

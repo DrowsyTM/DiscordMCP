@@ -2,7 +2,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import type { ImageContent } from '@modelcontextprotocol/sdk/types.js';
 import type { JSHandle, Locator, Page } from 'playwright-core';
 import { encodePreview } from './encode.ts';
-import type { readMessages, ConversationOptions } from './messages.ts';
+import type { readView, ConversationOptions } from './messages.ts';
 
 export type MediaState = ReturnType<typeof timelineMedia>;
 
@@ -17,6 +17,7 @@ export type Preview = {
 
 type Candidate = {
   pending?: boolean;
+  placeholder?: Element;
   media?: HTMLImageElement | HTMLVideoElement;
   source?: string;
   gif?: boolean;
@@ -39,29 +40,73 @@ type Capture = {
 export function timelineMedia(list: Element, channelId: string) {
   const pane = list.closest('[role="group"]');
   const tiles: Slot[] = [];
+  const excluded = '[class*="repliedMessage_"], [class*="embedFull_"], [class*="emoji_"], [class*="avatar_"]';
+  let previous: Map<string, Slot[]> | undefined;
+  let owners: Map<Element, Slot> | undefined;
+
+  // Re-read labels and gallery order together, keeping the original bindings
+  // so that a moved tile or a changed source cannot become a new attachment.
+  function refresh() {
+    if (!list.isConnected) throw Error('The conversation changed while reading.');
+    previous = Map.groupBy(tiles, slot => slot.id);
+    owners = new Map();
+    for (const slot of tiles) {
+      owners.set(slot.tile, slot);
+      if (slot.media) owners.set(slot.media, slot);
+      if (slot.placeholder) owners.set(slot.placeholder, slot);
+    }
+    tiles.length = 0;
+    return list;
+  }
+
   function discover(row: Element, id: string, area: Element | null) {
-    if (!area) return;
+    const original = previous?.get(id);
+    if (!area || (original && original[0].row !== row)) {
+      if (original) tiles.push(...original);
+      return;
+    }
+    const start = tiles.length;
     const seen = new Set<Element>();
-    for (const media of area.querySelectorAll('img, video')) {
-      if (media.closest('[class*="repliedMessage_"], [class*="embedFull_"], [class*="emoji_"], [class*="avatar_"]')) continue;
+    for (const media of area.querySelectorAll('img, video, [class*="loadingOverlay_"]')) {
+      if (media.closest(excluded)) continue;
       const tile = media.closest('[class*="mosaicItem_"], [class*="imageWrapper_"], [class*="gifVideo_"], [class*="embedVideo_"]');
       if (!tile || seen.has(tile)) continue;
-      const candidate = resolve(tile);
+      if (media.matches('[class*="loadingOverlay_"]') && tile.querySelector('img, video')) continue;
+      const prior = owners?.get(tile);
+      if (prior && (prior.row !== row || prior.id !== id)) continue;
+      const candidate = prior ?? resolve(tile);
       if (!candidate) continue;
       seen.add(tile);
-      tiles.push({ tile, row, id, position: seen.size, ...candidate });
+      tiles.push(prior ?? { tile, row, id, position: seen.size, ...candidate });
+    }
+    if (!original) return;
+    // A deleted tile leaves an omission at its position. A new wrapper in
+    // that position is not proof that it is the same attachment.
+    for (const slot of original) {
+      if (seen.has(slot.tile)) continue;
+      const index = start + slot.position - 1;
+      if (tiles[index] && !owners?.has(tiles[index].tile)) tiles[index] = slot;
+      else tiles.splice(index, 0, slot);
+    }
+    for (let i = start; i < tiles.length; i++) {
+      tiles[i].position = i - start + 1;
     }
   }
 
   // Reserve the tile's position even if only its loading placeholder exists.
   // Re-resolve inside that same tile after Discord finishes painting.
-  function resolve(tile: Element) {
+  function resolve(tile: Element): Candidate | undefined {
+    const elements = tile.querySelectorAll<HTMLImageElement | HTMLVideoElement>('img, video');
+    // Discord keeps the loading overlay even after the image has mounted.
+    if (!elements.length && tile.matches('[class*="imageWrapper_"]') && tile.querySelector('[class*="loadingOverlay_"]')) {
+      return { pending: true };
+    }
     let best: Candidate | undefined;
-    for (const media of tile.querySelectorAll<HTMLImageElement | HTMLVideoElement>('img, video')) {
-      if (media.closest('[class*="repliedMessage_"], [class*="embedFull_"], [class*="emoji_"], [class*="avatar_"]')) continue;
+    for (const media of elements) {
+      if (media.closest(excluded)) continue;
       const source = media.currentSrc || media.src;
       if (media.matches('[class*="imagePlaceholder_"]') || (!source && media instanceof HTMLImageElement)) {
-        best ??= { pending: true };
+        best ??= { pending: true, placeholder: media };
         continue;
       }
       if (!URL.canParse(source)) continue;
@@ -83,8 +128,9 @@ export function timelineMedia(list: Element, channelId: string) {
   function bind() {
     return tiles.map((slot, index) => {
       const { tile, row, id, position } = slot;
-      const candidate = row.contains(tile) ? resolve(tile) : undefined;
-      if (!slot.pending && slot.source !== candidate?.source) {
+      const candidate = row.querySelector(`#message-accessories-${id}`)?.contains(tile) ? resolve(tile) : undefined;
+      const owner = candidate?.media && owners?.get(candidate.media);
+      if ((owner && owner !== slot) || (!slot.pending && slot.source !== candidate?.source)) {
         // A later inspection run may cross this slot. Never revive a rejected binding.
         delete slot.media;
         return { id, position, unavailable: true };
@@ -147,19 +193,29 @@ export function timelineMedia(list: Element, channelId: string) {
     if (!center || !tile.contains(center)) return true;
     if (center !== media && !center.matches('a[class*="originalLink_"]:empty') &&
         !(center instanceof HTMLImageElement && center.currentSrc === source)) return true;
-    for (const other of document.querySelectorAll('[role="article"], [role="dialog"], [role="alertdialog"], dialog[open]')) {
-      if (row.contains(other) && other.contains(media)) continue;
+    return overlaps(document, row, media, rect);
+  }
+
+  function overlaps(root: Document | ShadowRoot, row: Element, media: Element, rect: DOMRect): boolean {
+    for (const other of root.querySelectorAll('li[id^="chat-messages-"], [role="article"], [role="dialog"], [role="alertdialog"], dialog[open]')) {
+      if (other === row || (other.matches('[role="article"]') && row.contains(other) && other.contains(media))) continue;
       const r = other.getBoundingClientRect();
       if (r.width && r.height && r.left < rect.right && r.right > rect.left &&
           r.top < rect.bottom && r.bottom > rect.top &&
           other.checkVisibility({ visibilityProperty: true, opacityProperty: true })) return true;
     }
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT);
+    while (walker.nextNode()) {
+      const shadow = (walker.currentNode as Element).shadowRoot;
+      if (shadow && overlaps(shadow, row, media, rect)) return true;
+    }
     return false;
   }
 
   function inspect(index: number): Inspection {
-    const { media, row, id, source } = tiles[index];
-    if (!media?.isConnected || !row.contains(media) || row.id !== `chat-messages-${channelId}-${id}` ||
+    const { media, row, tile, id, source } = tiles[index];
+    if (!media?.isConnected || !list.contains(row) || !row.contains(tile) || !tile.contains(media) ||
+        row.id !== `chat-messages-${channelId}-${id}` ||
         (media.currentSrc || media.src) !== source) return { omitted: 'unavailable' };
     if (concealed(media)) return { omitted: 'hidden' };
     if (media instanceof HTMLImageElement ? !media.complete || !media.naturalWidth : media.readyState < 2) {
@@ -184,6 +240,9 @@ export function timelineMedia(list: Element, channelId: string) {
 
   function settling(around?: string) {
     if (around && activeFlash()) return true;
+    // Discord temporarily intercepts hits on the whole pane after a scroll.
+    // Keep the normal deadline and coverage check if the cover persists.
+    if (pane?.querySelector('[class*="pointerCover_"]')?.checkVisibility({ visibilityProperty: true })) return true;
     let visible = 0;
     for (const { id, tile } of tiles) {
       if (around && id !== around) break;
@@ -282,7 +341,11 @@ export function timelineMedia(list: Element, channelId: string) {
     }
     return omissions;
   }
-  return { discover, bind, inspect, settling, clippedJump, get count() { return tiles.length; } };
+  return {
+    discover, refresh, bind, inspect, settling, clippedJump,
+    get count() { return tiles.length; },
+    get pending() { return tiles.some(slot => slot.pending); }
+  };
 }
 
 const clipKeys: (keyof Clip)[] = ['x', 'y', 'width', 'height'];
@@ -366,21 +429,22 @@ async function sample(page: Page, state: JSHandle<MediaState>, item: Capture, de
 }
 
 export async function readConversation(
-  page: Page, list: Locator, channelId: string, options: ConversationOptions, reader: typeof readMessages,
+  page: Page, list: Locator, channelId: string, options: ConversationOptions, reader: typeof readView,
   onSettled?: () => Promise<void>
 ) {
   const { around } = options;
   const state = await list.evaluateHandle(timelineMedia, channelId);
-  let messages;
+  let view;
   const selected: Capture[] = [];
   try {
     // Read labels and bind tile identities in one synchronous DOM snapshot.
-    messages = await list.evaluate(reader, { ...options, channelId, mediaState: state });
-    if (!await state.evaluate(s => s.count)) {
+    const scope = { ...options, channelId, mediaState: state };
+    view = await list.evaluate(reader, scope);
+    const { count, pending } = await state.evaluate(s => ({ count: s.count, pending: s.pending }));
+    if (!count) {
       await onSettled?.();
-      return { messages, images: [] };
+      return { ...view, images: [] };
     }
-    const posts = new Map(messages.map(m => [m.id, m]));
     // Only the jump animation needs a longer wait; don't wait on nearby posts.
     const settleBy = performance.now() + (around ? 2500 : 400);
     // The target can already be present before Discord paints the jump.
@@ -390,15 +454,29 @@ export async function readConversation(
         { hit: around, timeout: settleBy - performance.now() });
       if (omissions) {
         await onSettled?.();
+        const posts = new Map(view.messages.map(m => [m.id, m]));
         for (const { id, position, omitted } of omissions) (posts.get(id)!.previews ??= []).push({ position, omitted });
-        return { messages, images: [] };
+        return { ...view, images: [] };
       }
     }
     if (around && !options.repeat && performance.now() < paintBy) await delay(paintBy - performance.now());
+    let refresh = !!around || pending;
     while (performance.now() < settleBy && await state.evaluate((s, hit) => s.settling(hit), around)) {
+      refresh = true;
       await delay(50);
     }
     await onSettled?.();
+    if (refresh) {
+      // Keep the same list. A new locator lookup can retarget the read or
+      // run a dialog handler instead of letting inspect omit a covered tile.
+      const root = await state.evaluateHandle(s => s.refresh());
+      try {
+        view = await root.evaluate(reader, scope);
+      } finally {
+        await root.dispose();
+      }
+    }
+    const posts = new Map(view.messages.map(m => [m.id, m]));
     const items = await state.evaluate(s => s.bind());
     const start = performance.now();
     function appendPreview(index: number) {
@@ -459,5 +537,5 @@ export async function readConversation(
     preview.frame_count = encoded.frameCount;
     preview.kind = !gif ? 'image' : encoded.frameCount === 1 ? 'gif_still' : 'gif_samples';
   }
-  return { messages, images };
+  return { ...view, images };
 }

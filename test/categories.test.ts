@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
 import { chromium, type Browser, type Page } from 'playwright-core';
 import { withDialogs } from '../src/dialogs.ts';
-import { listChannels } from '../src/navigation.ts';
+import { listChannels, selectChannel } from '../src/navigation.ts';
 
 let browser: Browser;
 let page: Page;
@@ -74,6 +74,60 @@ test('cancellation during expansion leaves later categories closed', async () =>
   await page.setContent(sidebar('cancelListing().then(mount)'));
   await assert.rejects(listChannels(page, expand, controller.signal), { name: 'AbortError' });
   assert.equal(await page.locator('button').last().getAttribute('aria-expanded'), 'false');
+});
+
+for (const step of ['server', 'channel', 'category'] as const) {
+  test(`aborting an intercepted ${step} click prevents late activation`, async () => {
+    await page.mouse.move(700, 500);
+    await page.setContent(sidebar());
+    await page.evaluate(step => {
+      const server = document.querySelector<HTMLElement>('[aria-selected]')!;
+      const channel = document.querySelector<HTMLAnchorElement>('nav a')!;
+      const category = document.querySelector<HTMLElement>('[aria-label="Last (category)"]')!;
+      server.ariaSelected = String(step !== 'server');
+      channel.ariaLabel = 'general (text channel)';
+      document.querySelector('nav')!.onclick = null;
+      document.querySelector('[aria-label="First (category)"]')!.ariaExpanded = 'true';
+      // An offscreen category needs Playwright's scroll and actionability checks.
+      if (step === 'category') category.style.cssText = 'display:block;margin-top:120vh';
+      const item = { server, channel, category }[step];
+      item.addEventListener('pointerover', () => {
+        const overlay = document.body.appendChild(document.createElement('div'));
+        overlay.id = 'overlay';
+        overlay.style.cssText = 'position:fixed;inset:0;background:white';
+      }, { once: true });
+      item.onclick = event => {
+        event.preventDefault();
+        document.title += 'clicked';
+        if (step === 'server') server.ariaSelected = 'true';
+        if (step === 'channel') channel.ariaCurrent = 'page';
+        if (step === 'category') category.ariaExpanded = 'true';
+      };
+    }, step);
+    const navigate = (signal: AbortSignal) => step === 'channel'
+      ? selectChannel(page, '1', '1', signal)
+      : listChannels(page, { server_id: '1', expand_categories: step === 'category' }, signal);
+    const controller = new AbortController();
+    const pending = navigate(controller.signal);
+    const overlay = page.locator('#overlay');
+    await overlay.waitFor();
+    controller.abort();
+    await assert.rejects(pending, { name: 'AbortError' });
+    await overlay.evaluate(node => node.remove());
+    assert.equal(await page.title(), '');
+    await navigate(signal);
+    assert.equal(await page.title(), 'clicked');
+  });
+}
+
+test('aborting after the first category click cancels the wait for deferred expansion', async () => {
+  await page.setContent(sidebar('target.textContent = "Opening"'));
+  const controller = new AbortController();
+  const pending = listChannels(page, expand, controller.signal);
+  await page.getByText('Opening').waitFor();
+  controller.abort();
+  await assert.rejects(pending, { name: 'AbortError' });
+  assert.equal(await page.locator('button').last().innerText(), 'Last');
 });
 
 test('a blocking dialog appearing during expansion stops subsequent clicks', async () => {

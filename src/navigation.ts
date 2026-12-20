@@ -29,10 +29,10 @@ export async function readServerSnapshot(page: Page) {
 }
 
 export async function selectServer(page: Page, serverId: string, signal: AbortSignal) {
-  const item = await discover(page, serverId, signal, folderHints.get(page)?.get(serverId));
-  signal.throwIfAborted();
-  if (await item.getAttribute('aria-selected') !== 'true') await item.click();
-  await page.locator(`${sidebar} a[href^="/channels/${serverId}/"]:visible`).first().waitFor();
+  await discover(page, serverId, signal, folderHints.get(page)?.get(serverId), async item => {
+    if (await item.getAttribute('aria-selected', { signal }) !== 'true') await item.click({ signal });
+    await page.locator(`${sidebar} a[href^="/channels/${serverId}/"]:visible`).first().waitFor({ signal });
+  });
 }
 
 export async function listChannels(page: Page, { server_id: serverId, expand_categories }: ListChannelsArgs, signal: AbortSignal) {
@@ -64,17 +64,15 @@ export async function listChannels(page: Page, { server_id: serverId, expand_cat
     });
     signal.throwIfAborted();
     const expanded = page.locator('[aria-expanded="true"]');
-    if (pending) await toggles.nth(next - 1).and(expanded).waitFor();
+    if (pending) await toggles.nth(next - 1).and(expanded).waitFor({ signal });
     // Re-resolve remaining controls after a re-render, or use Playwright's
     // actionability checks for a dialog, disabled control or offscreen target.
     for (let i = next; i < count; i++) {
       signal.throwIfAborted();
       const toggle = toggles.nth(i);
-      if (await toggle.getAttribute('aria-expanded') === 'false') {
-        signal.throwIfAborted();
-        await toggle.click();
-        signal.throwIfAborted();
-        await toggle.and(expanded).waitFor();
+      if (await toggle.getAttribute('aria-expanded', { signal }) === 'false') {
+        await toggle.click({ signal });
+        await toggle.and(expanded).waitFor({ signal });
       }
     }
     signal.throwIfAborted();
@@ -85,7 +83,7 @@ export async function listChannels(page: Page, { server_id: serverId, expand_cat
         const { promise, resolve } = Promise.withResolvers<boolean>();
         requestAnimationFrame(() => requestAnimationFrame(() => resolve(true)));
         return promise;
-      });
+      }, undefined, { signal });
       await ready.dispose();
       signal.throwIfAborted();
     }
@@ -124,6 +122,6 @@ export async function selectChannel(page: Page, serverId: string, channelId: str
     throw new Error(`No visible text or announcement channel ${channelId} in server ${serverId}. Check collapsed categories.`);
   }
   signal.throwIfAborted();
-  if (await link.getAttribute('aria-current') !== 'page') await link.click();
-  await page.locator(`${selector}[aria-current="page"]`).waitFor();
+  if (await link.getAttribute('aria-current', { signal }) !== 'page') await link.click({ signal });
+  await page.locator(`${selector}[aria-current="page"]`).waitFor({ signal });
 }

@@ -75,6 +75,57 @@ test('a newly mounted neighboring tile invalidates the sampled omissions', async
   assert.equal(result, undefined);
 });
 
+for (const move of ['tile', 'image']) {
+test(`an invalidated Jump rereads the hit and neighbor without rebinding a moved ${move}`, async () => {
+  await show();
+  await page.evaluate(async move => {
+    const area = document.querySelector('#message-accessories-1')!;
+    const added = area.lastElementChild!.cloneNode(true) as HTMLElement;
+    added.style.cssText = 'position:absolute;left:0;top:120px';
+    const image = added.querySelector('img')!;
+    image.alt = 'new neighbor';
+    await image.decode();
+    const flash = document.querySelector<HTMLElement>('.flashOverlay_test')!;
+    const visible = flash.checkVisibility.bind(flash);
+    flash.checkVisibility = options => {
+      flash.checkVisibility = visible;
+      requestAnimationFrame(() => {
+        const hit = document.querySelector('#message-content-2')!;
+        hit.textContent = 'Edited hit';
+        const gallery = document.createElement('div');
+        gallery.id = 'message-accessories-2';
+        const moved = area.firstElementChild!;
+        moved.querySelector('img')!.className = '';
+        if (move === 'tile') gallery.append(moved);
+        else {
+          const wrapper = moved.cloneNode(false) as HTMLElement;
+          wrapper.append(moved.querySelector('img')!);
+          gallery.append(wrapper);
+        }
+        hit.after(gallery);
+        const changed = area.querySelector('img')!;
+        changed.src += '?changed';
+        changed.alt = 'edited neighbor';
+        area.append(added);
+        flash.remove();
+      });
+      return visible(options);
+    };
+  }, move);
+  const result = await openResult(page, { server_id: '111', message_id: '2', radius: 1 }, new AbortController().signal);
+  const [neighbor, hit] = result.messages;
+  assert.equal(hit.content, 'Edited hit');
+  assert.deepEqual(neighbor.media, ['edited neighbor', 'new neighbor']);
+  assert.deepEqual(neighbor.previews, [
+    { position: 1, omitted: 'unavailable' }, { position: 2, omitted: 'unavailable' },
+    { position: 3, block_index: 1, kind: 'image', frame_count: 1 }
+  ]);
+  assert.equal(result.images.length, 1);
+  const pixels = await sharp(Buffer.from(result.images[0].data, 'base64')).removeAlpha().raw().toBuffer();
+  assert.deepEqual(pixels, Buffer.alloc(16 * 16 * 3, Buffer.from([0, 0, 255])));
+});
+}
+
 test('widening a text hit returns clipped neighbors while the highlight is still active', async () => {
   await show();
   const args = { server_id: '111', message_id: '2', radius: 0 };

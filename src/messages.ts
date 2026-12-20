@@ -2,6 +2,7 @@ import { selectChannel, selectServer } from './navigation.ts';
 import { readConversation, timelineMedia, type MediaState, type Preview } from './media.ts';
 import { checkDialogs, unobstructed } from './dialogs.ts';
 import { viewTimeout } from './browser.ts';
+import { moveTimeline, scrollDirections } from './step.ts';
 import type { Frame, JSHandle, Page } from 'playwright-core';
 import type { ChannelArgs, OpenResultArgs, ScrollArgs, SearchArgs } from './tools.ts';
 
@@ -51,7 +52,9 @@ export function readMessages(root: Element, { channelId, around, radius, search 
       const view = root.closest('[role="group"]')!.getBoundingClientRect();
       rows = rows.filter(row => {
         const bounds = row.getBoundingClientRect();
-        return bounds.bottom > view.top && bounds.top < view.bottom;
+        return Math.min(bounds.bottom, view.bottom, innerHeight) > Math.max(bounds.top, view.top, 0) &&
+          Math.min(bounds.right, view.right, innerWidth) > Math.max(bounds.left, view.left, 0) &&
+          row.checkVisibility({ visibilityProperty: true, opacityProperty: true });
       });
     }
   }
@@ -104,15 +107,28 @@ async function activeChannel(page: Page, serverId: string) {
   return selection;
 }
 
-export async function conversation(
+// Labels, attachment slots and pane edges must come from the same render,
+// including when a loading gallery expands during settlement.
+export const readView = new Function('list', 'options', `"use strict";
+  ${readMessages}
+  ${scrollDirections}
+  return {
+    can_scroll: options.around ? undefined : scrollDirections(list),
+    messages: readMessages(list, options)
+  };
+`) as (list: Element, options: ReadOptions) => {
+  messages: Message[]; can_scroll?: ReturnType<typeof scrollDirections>;
+};
+
+async function conversation(
   page: Page, serverId: string, channelId: string, options: ConversationOptions = {}, onSettled?: () => Promise<void>
 ) {
   const list = page.locator(timeline);
   const row = options.around ? `#chat-messages-${channelId}-${options.around}` : `li[id^="chat-messages-${channelId}-"]`;
   await list.locator(row).first().waitFor({ state: 'attached' });
-  const { messages, images } = await readConversation(page, list, channelId, options, readMessages, onSettled);
+  const view = await readConversation(page, list, channelId, options, readView, onSettled);
   if (await activeChannel(page, serverId) !== channelId) throw Error('Discord changed channels while reading.');
-  return { server_id: serverId, channel_id: channelId, messages, images };
+  return { server_id: serverId, channel_id: channelId, ...view };
 }
 
 export async function readChannel(page: Page, { server_id, channel_id }: ChannelArgs, signal: AbortSignal) {
@@ -121,20 +137,17 @@ export async function readChannel(page: Page, { server_id, channel_id }: Channel
   return conversation(page, server_id, channel_id);
 }
 
-export async function scrollChannel(page: Page, { server_id, channel_id, direction }: ScrollArgs) {
+export async function scrollChannel(page: Page, args: ScrollArgs, signal: AbortSignal) {
+  const { server_id, channel_id } = args;
+  signal.throwIfAborted();
   if (await activeChannel(page, server_id) !== channel_id) throw Error('Open the requested channel with read_channel before scrolling.');
-  const pane = page.locator('main [role="group"]').filter({ has: page.locator('[data-list-id="chat-messages"]') }).last();
-  const view = await pane.evaluate(el => {
-    const { x, y, height, width } = el.getBoundingClientRect();
-    return { x: x + width / 2, y: y + height / 2, height, top: el.scrollTop, max: el.scrollHeight - el.clientHeight };
-  });
-  const up = direction === 'older';
-  if (up ? view.top > 0 : view.top < view.max - 1) {
-    await page.mouse.move(view.x, view.y);
-    await page.mouse.wheel(0, Math.round(view.height * (up ? -0.8 : 0.8)));
-    await page.waitForFunction(({ selector, top }) =>
-      document.querySelector(selector)!.closest('[role="group"]')!.scrollTop !== top, { selector: timeline, top: view.top });
-  }
+  const step = await page.locator(timeline).evaluate(moveTimeline, args, { signal });
+  signal.throwIfAborted();
+  await checkDialogs(page, signal);
+  if (step === 'blocked') throw Error('The conversation is not visible. Open it with read_channel before scrolling.');
+  if (step === 'unsettled') throw Error('Discord did not settle after scrolling. Read the channel before scrolling again.');
+  if (step === 'moved') await forgetJump(page);
+  signal.throwIfAborted();
   return conversation(page, server_id, channel_id);
 }
 
@@ -144,7 +157,7 @@ type AwaitedSearch = 'dialog' | null | { count_label: string; messages: Message[
 // mix two result states. An incomplete render keeps the same deadline.
 function searchFrame(selector: string, painted = false): AwaitedSearch | Promise<AwaitedSearch> {
   const visible = (el: HTMLElement) => el.offsetWidth > 0 && el.offsetHeight > 0 &&
-    el.checkVisibility({ visibilityProperty: true });
+    el.checkVisibility({ visibilityProperty: true, opacityProperty: true });
   if ([...document.querySelectorAll<HTMLElement>('[role="dialog"],[role="alertdialog"],dialog[open]')].some(visible)) return 'dialog';
   const panel = document.querySelector(selector);
   const header = panel?.querySelector<HTMLElement>('header');
@@ -159,8 +172,15 @@ function searchFrame(selector: string, painted = false): AwaitedSearch | Promise
   const total = /^([\d,]+) Results?$/i.exec(count_label.trim());
   // Discord reports the total across pages but mounts at most 25 hits.
   const expected = total ? Math.min(25, Number(total[1].replaceAll(',', ''))) : 1;
-  if (!expected || list.querySelectorAll('[role="article"][id^="search-result-"]').length < expected) return null;
+  // Hidden result shells can precede the articles by many paints. Start the
+  // label wait when the full page is visible, not when its IDs first exist.
+  if (!expected) return null;
+  const rows = list.querySelectorAll<HTMLElement>('[role="article"][id^="search-result-"]');
+  if (rows.length < expected) return null;
   if (!painted) {
+    let shown = 0;
+    for (const row of rows) if (visible(row) && ++shown === expected) break;
+    if (shown < expected) return null;
     // Discord mounts image labels on the paint after the articles. Wait
     // through one full render cycle, then recheck the entire page.
     return (async () => {
@@ -177,46 +197,125 @@ const evaluateSearch = new Function('selector', `"use strict";
   return (${searchFrame})(selector);
 `) as typeof searchFrame;
 
+const submittedSearch = new WeakMap<Page, JSHandle<ReturnType<typeof searchDraft>>>();
+const unfinishedSearch = 'Clear the unfinished search in the Discord window first (restart with --headed if needed).';
+
+// Bind cleanup to the original editor and scope, not a locator that could now
+// refer to another draft. Never press Enter or send a page-wide delete.
+function searchDraft(field: HTMLElement, { guild, path, query }: { guild: string; path: string; query: string }) {
+  const inScope = (channel: string) => location.origin === 'https://discord.com' && field.isConnected &&
+    document.querySelector(guild) && document.querySelector(`nav a[aria-current="page"][href="${channel}"]`);
+  const focused = () => document.activeElement === field && inScope(path);
+  // Native chips insert line breaks around answers and use nonbreaking spaces.
+  const normalize = (s: string) => s.replace(/[\n\uFEFF]/g, '').replaceAll('\u00a0', ' ').trim();
+  const requested = normalize(query);
+  const matches = () => normalize(field.innerText) === requested;
+  function actionable(el: Element | null): el is HTMLElement {
+    if (!(el instanceof HTMLElement) || el.closest('[inert],:disabled,[aria-disabled="true"]') ||
+        !el.checkVisibility({ visibilityProperty: true, opacityProperty: true })) return false;
+    const r = el.getBoundingClientRect();
+    return r.width > 0 && r.height > 0 && el.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+  }
+  function clear(channel: string) {
+    const button = field.nextElementSibling;
+    if (!matches() || !inScope(channel) || !button?.matches('[role="button"]') || !actionable(button)) return false;
+    button.click();
+    return true;
+  }
+  // Discord consumes beforeinput to turn operators into chips. A second edit
+  // or a blur relinquishes ownership even if the same text later reappears.
+  const edits = new AbortController();
+  let inserted = false;
+  let submitted = false;
+  const operators = query.toLowerCase().match(/(?<!\S)(?:in|from|mentions|has|before|after|during|on|pinned):/g) ?? [];
+  const expected = operators.sort().join(' ');
+  const deadline = performance.now() + 1500;
+  return {
+    // Jump can change channels without closing the server's search panel.
+    dismiss(currentPath: string) {
+      const owned = !edits.signal.aborted;
+      edits.abort();
+      return owned && clear(currentPath);
+    },
+    begin() {
+      if (!focused()) return 'scope';
+      const text = field.innerText.trim();
+      if (text && text !== field.getAttribute('aria-label')) return 'busy';
+      field.addEventListener('beforeinput', event => {
+        if (!inserted && event.isTrusted && event.inputType === 'insertText' && event.data === query) inserted = true;
+        else edits.abort();
+      }, { capture: true, signal: edits.signal });
+      field.addEventListener('blur', () => { if (!submitted) edits.abort(); }, { signal: edits.signal });
+      return 'empty';
+    },
+    status(submit = false) {
+      if (!inserted || edits.signal.aborted || !focused()) return 'changed';
+      const filters = [...field.querySelectorAll<HTMLElement>('[class*="searchFilter_"]')];
+      const resolved = filters.length === field.querySelectorAll('[class*="searchAnswer_"]').length &&
+        filters.map(el => el.innerText.toLowerCase()).sort().join(' ') === expected;
+      const menu = document.getElementById(field.getAttribute('aria-controls') ?? '');
+      const option = menu && [...menu.querySelectorAll<HTMLElement>('[role="option"]')].find(el =>
+        /^Search for/i.test(el.innerText) && actionable(el));
+      if (resolved && option && matches()) {
+        if (submit) {
+          submitted = true;
+          field.addEventListener('input', () => edits.abort(), { signal: edits.signal });
+          option.click();
+        }
+        return 'ready';
+      }
+      if (performance.now() >= deadline) return resolved && matches() ? 'suggestion' : 'unresolved';
+    },
+    cancel() {
+      const owned = !edits.signal.aborted;
+      edits.abort();
+      if (inserted && owned && focused()) clear(path);
+    }
+  };
+}
+
 export async function searchServer(page: Page, { server_id, query }: SearchArgs, signal: AbortSignal) {
   await selectServer(page, server_id, signal);
   const channelId = await activeChannel(page, server_id);
   const field = page.locator(searchBox);
   const panel = page.locator(results);
-  // Dismiss the previous search first: stale hits must not satisfy the wait.
-  if (await panel.isVisible()) {
-    await page.locator(`${searchBox} + [role="button"]`).click();
-    await panel.waitFor({ state: 'detached' });
+  const scope = { guild: selectedServer(server_id), path: `/channels/${server_id}/${channelId}`, query };
+  // A previous results panel can remain open while the user edits the field.
+  const previous = submittedSearch.get(page);
+  submittedSearch.delete(page);
+  try {
+    if (await panel.isVisible()) {
+      signal.throwIfAborted();
+      if (!previous || !await previous.evaluate((d, path) => d.dismiss(path), scope.path)) throw Error(unfinishedSearch);
+      await panel.waitFor({ state: 'detached', signal });
+    }
+  } finally {
+    await previous?.dispose();
   }
-  await field.click();
-  const clear = await field.evaluate((el: HTMLElement) => [el.getAttribute('aria-label'), ''].includes(el.innerText.trim()));
-  if (!clear) throw Error('Clear the unfinished search in the Discord window first (restart with --headed if needed).');
-  if (await activeChannel(page, server_id) !== channelId || !await field.evaluate(el => document.activeElement === el)) {
-    throw Error('Search focus changed before entering the query.');
-  }
+  await field.click({ signal });
   signal.throwIfAborted();
-  await page.keyboard.insertText(query);
-  // Use the search menu, never Enter: if focus moves to chat, Enter sends.
-  const menuId = await field.getAttribute('aria-controls');
-  if (!menuId) throw Error('Discord did not open its search menu.');
-  const submit = page.locator(`[id="${menuId}"] [role="option"]`).filter({ hasText: /^Search for/i }).first();
-  const menu = page.locator(`[id="${menuId}"]`);
-  await menu.getByRole('option').first().waitFor();
-  const applied = await field.evaluate(el => ({
-    active: el === document.activeElement,
-    filters: [...el.querySelectorAll<HTMLElement>('[class*="searchFilter_"]')].map(n => n.innerText.toLowerCase()),
-    answers: el.querySelectorAll('[class*="searchAnswer_"]').length
-  }));
-  const operators = query.toLowerCase().match(/(?<!\S)(?:in|from|mentions|has|before|after|during|pinned):/g) ?? [];
-  if (!applied.active || applied.answers !== applied.filters.length ||
-      operators.sort().join(' ') !== applied.filters.sort().join(' ')) {
-    throw Error('Discord did not resolve the search filters. Check the channel, user or operator.');
+  const draft = await field.evaluateHandle(searchDraft, scope, { signal });
+  let submitted = false;
+  try {
+    const initial = await draft.evaluate(d => d.begin());
+    if (initial === 'busy') throw Error(unfinishedSearch);
+    if (initial !== 'empty') throw Error('Search focus changed before entering the query.');
+    signal.throwIfAborted();
+    await page.keyboard.insertText(query);
+    const ready = await page.waitForFunction(d => d.status(), draft, { signal });
+    const status = await ready.jsonValue().finally(() => ready.dispose());
+    if (status === 'unresolved') throw Error('Discord did not resolve the search filters. Check the channel, user or operator.');
+    if (status === 'suggestion') throw Error('Discord is asking for a search suggestion. Check the exact channel name in list_channels before searching.');
+    if (status !== 'ready') throw Error('Search input, focus or scope changed. Check the open channel before searching.');
+    await checkDialogs(page, signal);
+    signal.throwIfAborted();
+    // Select the search action, never Enter: if focus moves to chat, Enter sends.
+    submitted = await draft.evaluate(d => d.status(true) === 'ready');
+    if (!submitted) throw Error('Search input or scope changed before submission.');
+    submittedSearch.set(page, draft);
+  } finally {
+    if (!submitted) await draft.evaluate(d => d.cancel()).finally(() => draft.dispose());
   }
-  if (!await submit.isVisible()) {
-    throw Error('Discord is asking for a search suggestion. Check the exact channel name in list_channels before searching.');
-  }
-  if (await activeChannel(page, server_id) !== channelId) throw Error('The search scope changed before submission.');
-  signal.throwIfAborted();
-  await submit.click();
   // Locator polling backs off. Observe each paint instead, sharing the same
   // deadline with any Nitro dismissal. Never submit a second time.
   const budget = AbortSignal.any([signal, AbortSignal.timeout(viewTimeout)]);

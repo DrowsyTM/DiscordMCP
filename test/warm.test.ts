@@ -21,7 +21,7 @@ const view = `<div role="tree" data-list-id="guildsnav"><div data-dnd-name="Serv
   <li id="chat-messages-222-8"><div role="article" aria-labelledby="message-username-7">
     <div id="message-content-8">Second</div><div id="message-accessories-8"></div></div></li>
 </ol></div></main>`;
-const expected = { ...channel, messages: [
+const expected = { ...channel, can_scroll: { older: false, newer: false }, messages: [
   { id: '7', author: 'Jo', timestamp: null, content: 'First' },
   { id: '8', author: 'Jo', timestamp: null, content: 'Second' },
 ] };
@@ -80,7 +80,7 @@ test('selected posts still include an inline preview and its message reference',
     <div class="imageWrapper_test"><img alt="sample" src="https://media.discordapp.net/attachments/222/8/sample.png"></div>`));
   assert.equal(result.images.length, 1);
   assert.equal(result.images[0].type, 'image');
-  assert.deepEqual(JSON.parse(result.text), { ...channel, messages: [expected.messages[0], {
+  assert.deepEqual(JSON.parse(result.text), { ...expected, messages: [expected.messages[0], {
     ...expected.messages[1], media: ['sample'], previews: [{ position: 1, block_index: 1, frame_count: 1, kind: 'image' }],
   }] });
 });
@@ -197,6 +197,79 @@ const moving = view.replace('</ol>', '<li id="chat-messages-222-9">Third</li></o
   '<style>[role=group]{height:100px;overflow:auto}ol{margin:0}li{height:100px}</style>';
 const newer = () => client.callTool({ name: 'scroll_channel', arguments: { ...channel, direction: 'newer' } });
 
+test('the current view excludes invisible rows on both snapshot and ordinary reads', async () => {
+  const rows = ['opacity:0', 'visibility:hidden', 'height:0;overflow:hidden', 'position:absolute;left:-2000px']
+    .map((style, i) => `<li style="${style}" id="chat-messages-222-${10 + i}">Not visible</li>`).join('');
+  const result = await read(view.replace('<li id="chat-messages-222-8">', `${rows}<li id="chat-messages-222-8">`));
+  assert.deepEqual(JSON.parse(result.text), expected);
+  const normal = await readChannel(page, channel, new AbortController().signal);
+  assert.deepEqual(normal.messages, expected.messages);
+});
+
+test('the visible pane reports available scroll directions without moving it', async () => {
+  const first = await read(moving);
+  assert.deepEqual(JSON.parse(first.text).can_scroll, { older: false, newer: true });
+  const pane = page.locator('[role=group]');
+  assert.equal(await pane.evaluate(el => el.scrollTop), 0);
+  await pane.evaluate(el => { el.scrollTop = el.scrollHeight; });
+  const bottom = await newer();
+  assert.ok(!('toolResult' in bottom) && bottom.content[0].type === 'text');
+  assert.deepEqual(JSON.parse(bottom.content[0].text).can_scroll, { older: true, newer: false });
+});
+
+test('scroll directions reflect the same settled gallery as the returned messages', async () => {
+  const pending = '<div class="imageWrapper_test"><div class="loadingOverlay_test">loading</div></div>';
+  await page.setContent('<style>ol{margin:0}[role=group]{height:105px;overflow:auto}</style>' +
+    view.replace('id="message-accessories-8">', `id="message-accessories-8">${pending}`));
+  await page.locator('.imageWrapper_test').evaluate(wrapper => {
+    const bounds = wrapper.getBoundingClientRect.bind(wrapper);
+    wrapper.getBoundingClientRect = () => {
+      wrapper.getBoundingClientRect = bounds;
+      requestAnimationFrame(() => {
+        wrapper.innerHTML = '<img height="160" alt="settled" src="https://media.discordapp.net/attachments/222/8/photo.png">';
+      });
+      return bounds();
+    };
+  });
+  const output = await readChannel(page, channel, new AbortController().signal);
+  assert.deepEqual(output.messages.at(-1)?.media, ['settled']);
+  assert.deepEqual(output.can_scroll, { older: false, newer: true });
+});
+
+for (const remount of [false, true]) {
+test(`scrolling older moves only the timeline after history prepends (remount: ${remount})`, async () => {
+  await page.setContent(moving.replace('>Third</li>',
+    '><div id="nested" style="height:95px;overflow:auto"><pre style="height:300px">Third</pre></div></li>'));
+  await page.evaluate(async remount => {
+    const pane = document.querySelector('[role=group]')!;
+    pane.scrollTop = 200;
+    document.getElementById('nested')!.scrollTop = 120;
+    await new Promise(requestAnimationFrame);
+    pane.addEventListener('scroll', () => {
+      requestAnimationFrame(() => requestAnimationFrame(() => {
+        const list = document.querySelector('ol')!;
+        list.insertAdjacentHTML('afterbegin', '<li id="chat-messages-222-6">Earlier</li>');
+        if (remount) {
+          const row = document.getElementById('nested')!.closest('li')!;
+          const replacement = row.cloneNode(false) as HTMLElement;
+          replacement.append(...row.childNodes);
+          row.replaceWith(replacement);
+          document.getElementById('nested')!.scrollTop = 120;
+        }
+        pane.scrollTop = 220;
+        document.getElementById('message-content-8')!.textContent = 'Loaded';
+      }));
+    }, { once: true });
+  }, remount);
+  const result = await client.callTool({ name: 'scroll_channel', arguments: { ...channel, direction: 'older' } });
+  assert.ok(!('toolResult' in result) && result.content[0].type === 'text');
+  assert.equal(result.isError, undefined, result.content[0].text);
+  assert.equal(JSON.parse(result.content[0].text).messages[0].content, 'Loaded');
+  assert.equal(await page.locator('#nested').evaluate(el => el.scrollTop), 120);
+  assert.equal(await page.locator('[role=group]').evaluate(el => el.scrollTop), 220);
+});
+}
+
 test('scrolling newer from a message link waits for the replacement row', async t => {
   // The pointer would land on a scrollable code block, not the timeline.
   await page.setContent(moving.replace('>First</div>',
@@ -212,18 +285,27 @@ test('scrolling newer from a message link waits for the replacement row', async 
   });
   const result = await newer();
   assert.ok(!('toolResult' in result) && result.content[0].type === 'text');
-  assert.deepEqual(JSON.parse(result.content[0].text), { ...channel, messages: [
+  assert.deepEqual(JSON.parse(result.content[0].text), { ...channel, can_scroll: { older: true, newer: true }, messages: [
     expected.messages[0], { id: '10', author: null, timestamp: null, content: 'Loaded' },
   ] });
 });
 
-test('a newly visible preview is captured without scrolling a second time', async () => {
+test('scrolling waits out Discord’s temporary pointer cover and returns the photo in one step', async () => {
   await page.setContent(moving.replace('id="message-accessories-8">', `id="message-accessories-8">
     <div class="imageWrapper_test"><img alt="sample" src="https://media.discordapp.net/attachments/222/8/sample.png"></div>`));
+  await page.locator('[role=group]').evaluate(pane => {
+    pane.addEventListener('scroll', () => {
+      const cover = document.createElement('div');
+      cover.className = 'pointerCover_test';
+      cover.style.cssText = 'position:fixed;inset:0;z-index:10';
+      pane.append(cover);
+      setTimeout(() => cover.remove(), 220);
+    }, { once: true });
+  });
   const result = await newer();
   assert.ok(!('toolResult' in result) && result.content[0].type === 'text');
   assert.equal(result.content[1].type, 'image');
-  assert.deepEqual(JSON.parse(result.content[0].text), { ...channel, messages: [expected.messages[0], {
+  assert.deepEqual(JSON.parse(result.content[0].text), { ...channel, can_scroll: { older: true, newer: true }, messages: [expected.messages[0], {
     ...expected.messages[1], media: ['sample'], previews: [{ position: 1, block_index: 1, frame_count: 1, kind: 'image' }],
   }] });
   assert.equal(await page.locator('[role=group]').evaluate(pane => pane.scrollTop), 80);

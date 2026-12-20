@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { chromium, type PageScreenshotOptions } from 'playwright-core';
 import sharp from 'sharp';
 import { readConversation } from '../src/media.ts';
-import { readMessages } from '../src/messages.ts';
+import { readView } from '../src/messages.ts';
 
 test('a capture can hide itself and reveal a later tile after a run of rejections', async t => {
   const browser = await chromium.launch(process.env.DISCORD_MCP_BROWSER_PATH
@@ -28,7 +28,7 @@ test('a capture can hide itself and reveal a later tile after a run of rejection
     });
     return bytes;
   }, { times: 1 });
-  const { messages, images } = await readConversation(page, page.locator('ol'), '222', {}, readMessages);
+  const { messages, images } = await readConversation(page, page.locator('ol'), '222', {}, readView);
   assert.deepEqual(messages[0].previews, [
     { position: 1, omitted: 'outside_view' }, { position: 2, omitted: 'hidden' },
     { position: 3, omitted: 'hidden' }, { position: 4, omitted: 'outside_view' },
