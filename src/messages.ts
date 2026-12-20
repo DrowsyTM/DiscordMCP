@@ -3,6 +3,7 @@ import { readConversation, timelineMedia, type MediaState, type Preview } from '
 import { checkDialogs, unobstructed } from './dialogs.ts';
 import { viewTimeout } from './browser.ts';
 import { moveTimeline, scrollDirections } from './step.ts';
+import { afterPaint, pageFunction, readWaitResult } from './page.ts';
 import type { Frame, JSHandle, Page } from 'playwright-core';
 import type { ChannelArgs, OpenResultArgs, ScrollArgs, SearchArgs } from './tools.ts';
 
@@ -33,6 +34,7 @@ const searchBox = '[role="combobox"][contenteditable="true"][aria-label^="Search
 export function readMessages(root: Element, { channelId, around, radius, search = false, mediaState, probe }: ReadOptions): Message[] {
   const selector = search ? '[role="article"][id^="search-result-"]' : 'li[id^="chat-messages-"]';
   let rows = [...root.querySelectorAll<HTMLElement>(selector)];
+  let hit = -1;
   if (search) {
     rows = rows.filter(row => {
       const rect = row.getBoundingClientRect();
@@ -47,7 +49,9 @@ export function readMessages(root: Element, { channelId, around, radius, search 
       const index = rows.findIndex(row => row.id === `chat-messages-${channelId}-${around}`);
       if (index < 0) throw Error('The selected message is no longer displayed.');
       if (radius === undefined) throw Error('A message radius is required.');
-      rows = rows.slice(Math.max(0, index - radius), index + radius + 1);
+      const start = Math.max(0, index - radius);
+      hit = index - start;
+      rows = rows.slice(start, index + radius + 1);
     } else {
       const view = root.closest('[role="group"]')!.getBoundingClientRect();
       rows = rows.filter(row => {
@@ -58,17 +62,12 @@ export function readMessages(root: Element, { channelId, around, radius, search 
       });
     }
   }
-  if (probe && !rows.length) return [];
-  if (!rows.length) throw Error('No message rows are visible. Check the channel or restart with --headed to inspect Discord.');
-  if (mediaState) {
-    const ordered = rows.toReversed();
-    if (around) ordered.unshift(...ordered.splice(ordered.findIndex(row => row.id.endsWith(`-${around}`)), 1));
-    for (const row of ordered) {
-      const id = row.id.slice(row.id.lastIndexOf('-') + 1);
-      mediaState.discover(row, id, row.querySelector(`#message-accessories-${id}`));
-    }
+  if (!rows.length) {
+    if (probe) return [];
+    throw Error('No message rows are visible. Check the channel or restart with --headed to inspect Discord.');
   }
-  return rows.map(row => {
+
+  function readRow(row: HTMLElement) {
     const id = row.id.slice(row.id.lastIndexOf('-') + 1);
     const article = search ? row : row.querySelector('[role="article"]');
     const labels = article?.getAttribute('aria-labelledby')?.split(' ') ?? [];
@@ -77,20 +76,32 @@ export function readMessages(root: Element, { channelId, around, radius, search 
       (authorId ? root.querySelector<HTMLElement>(`#${authorId}`) : null);
     const content = row.querySelector<HTMLElement>(`#message-content-${id}`);
     const accessories = row.querySelector<HTMLElement>(`#message-accessories-${id}`);
+    mediaState?.discover(row, id, accessories);
     const message: Message = {
       id,
       author: author?.innerText.split('\n')[0] ?? null,
       timestamp: row.querySelector(`#message-timestamp-${id}`)?.getAttribute('datetime') ?? null,
       content: content?.innerText ?? (article ? '' : row.innerText)
     };
-    if (accessories?.innerText.trim()) message.attachments = accessories.innerText;
+    const attachments = accessories?.innerText;
+    if (attachments?.trim()) message.attachments = attachments;
     const media = [content, accessories].flatMap(part => part ? [...part.querySelectorAll('img')] : [])
       .filter(img => img.getClientRects().length)
       .map(img => img.alt || img.getAttribute('aria-label') || 'Image');
     if (media.length) message.media = media;
     if (search) message.channel = row.closest('[role="group"]')!.getAttribute('aria-label');
     return message;
-  });
+  }
+
+  if (!mediaState) return rows.map(readRow);
+  // Discover tiles in capture order (hit, then newest first), but return
+  // messages in timeline order. Each row and its accessories are read once.
+  const messages = new Array<Message>(rows.length);
+  if (hit >= 0) messages[hit] = readRow(rows[hit]);
+  for (let i = rows.length - 1; i >= 0; i--) {
+    if (i !== hit) messages[i] = readRow(rows[i]);
+  }
+  return messages;
 }
 
 function selectedServer(serverId: string) {
@@ -109,16 +120,10 @@ async function activeChannel(page: Page, serverId: string) {
 
 // Labels, attachment slots and pane edges must come from the same render,
 // including when a loading gallery expands during settlement.
-export const readView = new Function('list', 'options', `"use strict";
-  ${readMessages}
-  ${scrollDirections}
-  return {
-    can_scroll: options.around ? undefined : scrollDirections(list),
-    messages: readMessages(list, options)
-  };
-`) as (list: Element, options: ReadOptions) => {
-  messages: Message[]; can_scroll?: ReturnType<typeof scrollDirections>;
-};
+export const readView = pageFunction((list: Element, options: ReadOptions) => ({
+  can_scroll: options.around ? undefined : scrollDirections(list),
+  messages: readMessages(list, options)
+}), readMessages, scrollDirections);
 
 async function conversation(
   page: Page, serverId: string, channelId: string, options: ConversationOptions = {}, onSettled?: () => Promise<void>
@@ -183,26 +188,22 @@ function searchFrame(selector: string, painted = false): AwaitedSearch | Promise
     if (shown < expected) return null;
     // Discord mounts image labels on the paint after the articles. Wait
     // through one full render cycle, then recheck the entire page.
-    return (async () => {
-      await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
-      return searchFrame(selector, true);
-    })();
+    return afterPaint().then(() => searchFrame(selector, true));
   }
   const messages = readMessages(list, { search: true, probe: true });
   return messages.length >= expected ? { count_label, messages } : null;
 }
 
-const evaluateSearch = new Function('selector', `"use strict";
-  ${readMessages}
-  return (${searchFrame})(selector);
-`) as typeof searchFrame;
+const evaluateSearch = pageFunction(searchFrame, readMessages, afterPaint);
 
 const submittedSearch = new WeakMap<Page, JSHandle<ReturnType<typeof searchDraft>>>();
 const unfinishedSearch = 'Clear the unfinished search in the Discord window first (restart with --headed if needed).';
 
+type SearchScope = { guild: string; path: string; query: string };
+
 // Bind cleanup to the original editor and scope, not a locator that could now
 // refer to another draft. Never press Enter or send a page-wide delete.
-function searchDraft(field: HTMLElement, { guild, path, query }: { guild: string; path: string; query: string }) {
+function searchDraft(field: HTMLElement, { guild, path, query }: SearchScope) {
   const inScope = (channel: string) => location.origin === 'https://discord.com' && field.isConnected &&
     document.querySelector(guild) && document.querySelector(`nav a[aria-current="page"][href="${channel}"]`);
   const focused = () => document.activeElement === field && inScope(path);
@@ -274,12 +275,8 @@ function searchDraft(field: HTMLElement, { guild, path, query }: { guild: string
   };
 }
 
-export async function searchServer(page: Page, { server_id, query }: SearchArgs, signal: AbortSignal) {
-  await selectServer(page, server_id, signal);
-  const channelId = await activeChannel(page, server_id);
-  const field = page.locator(searchBox);
+async function submitSearch(page: Page, scope: SearchScope, signal: AbortSignal) {
   const panel = page.locator(results);
-  const scope = { guild: selectedServer(server_id), path: `/channels/${server_id}/${channelId}`, query };
   // A previous results panel can remain open while the user edits the field.
   const previous = submittedSearch.get(page);
   submittedSearch.delete(page);
@@ -292,6 +289,7 @@ export async function searchServer(page: Page, { server_id, query }: SearchArgs,
   } finally {
     await previous?.dispose();
   }
+  const field = page.locator(searchBox);
   await field.click({ signal });
   signal.throwIfAborted();
   const draft = await field.evaluateHandle(searchDraft, scope, { signal });
@@ -301,9 +299,9 @@ export async function searchServer(page: Page, { server_id, query }: SearchArgs,
     if (initial === 'busy') throw Error(unfinishedSearch);
     if (initial !== 'empty') throw Error('Search focus changed before entering the query.');
     signal.throwIfAborted();
-    await page.keyboard.insertText(query);
+    await page.keyboard.insertText(scope.query);
     const ready = await page.waitForFunction(d => d.status(), draft, { signal });
-    const status = await ready.jsonValue().finally(() => ready.dispose());
+    const status = await readWaitResult(ready);
     if (status === 'unresolved') throw Error('Discord did not resolve the search filters. Check the channel, user or operator.');
     if (status === 'suggestion') throw Error('Discord is asking for a search suggestion. Check the exact channel name in list_channels before searching.');
     if (status !== 'ready') throw Error('Search input, focus or scope changed. Check the open channel before searching.');
@@ -316,12 +314,19 @@ export async function searchServer(page: Page, { server_id, query }: SearchArgs,
   } finally {
     if (!submitted) await draft.evaluate(d => d.cancel()).finally(() => draft.dispose());
   }
+}
+
+export async function searchServer(page: Page, { server_id, query }: SearchArgs, signal: AbortSignal) {
+  await selectServer(page, server_id, signal);
+  const channelId = await activeChannel(page, server_id);
+  await submitSearch(page, { guild: selectedServer(server_id), path: `/channels/${server_id}/${channelId}`, query }, signal);
+
   // Locator polling backs off. Observe each paint instead, sharing the same
   // deadline with any Nitro dismissal. Never submit a second time.
   const budget = AbortSignal.any([signal, AbortSignal.timeout(viewTimeout)]);
   for (;;) {
     const ready = await page.waitForFunction(evaluateSearch, results, { signal: budget });
-    const snapshot = await ready.jsonValue().finally(() => ready.dispose());
+    const snapshot = await readWaitResult(ready);
     await checkDialogs(page, budget);
     budget.throwIfAborted();
     if (!snapshot || snapshot === 'dialog') continue;
@@ -432,13 +437,7 @@ async function jumpView(state: JumpState, input: JumpView): Promise<Message[] | 
   return messages;
 }
 
-// Only local function sources are bundled; all Discord data travels as arguments.
-const evaluateJump = new Function('state', 'input', `"use strict";
-  ${unobstructed}
-  ${readMessages}
-  ${timelineMedia}
-  return (${jumpView})(state, input);
-`) as typeof jumpView;
+const evaluateJump = pageFunction(jumpView, unobstructed, readMessages, timelineMedia);
 
 export async function readRememberedResult(page: Page, args: OpenResultArgs) {
   const last = jumps.get(page);
@@ -447,6 +446,19 @@ export async function readRememberedResult(page: Page, args: OpenResultArgs) {
   const messages = await last.state.evaluate(evaluateJump, input);
   if (!messages || jumps.get(page) !== last) return null;
   return JSON.stringify({ server_id: args.server_id, channel_id: last.channel, messages });
+}
+
+// Ownership of the remote handle moves from openResult to the page until a
+// new document replaces it or an action invalidates the remembered position.
+function rememberJump(page: Page, state: JSHandle<JumpState>, server: string, channel: string, id: string) {
+  const onNavigate = (frame: Frame) => {
+    if (frame !== page.mainFrame()) return;
+    page.off('framenavigated', onNavigate);
+    jumps.delete(page);
+    void state.dispose();
+  };
+  page.on('framenavigated', onNavigate);
+  jumps.set(page, { server, channel, id, state, onNavigate, captured: false });
 }
 
 export async function forgetJump(page: Page, unlessReading?: ChannelArgs) {
@@ -459,6 +471,20 @@ export async function forgetJump(page: Page, unlessReading?: ChannelArgs) {
   } finally {
     await last.state.dispose();
   }
+}
+
+// Reuse the position, never the previous answer. A text-only Jump may have
+// returned before the highlight was painted, so only skip that wait after capture.
+async function rereadJump(page: Page, last: Jump, radius: number, signal: AbortSignal) {
+  const { server, channel, id, state, captured } = last;
+  const unchanged = () => state.evaluate((s, channel) => s.position(channel), channel);
+  if (!await unchanged()) return null;
+  signal.throwIfAborted();
+  const result = await conversation(page, server, channel, { around: id, radius, repeat: captured });
+  if (!await unchanged()) return null;
+  signal.throwIfAborted();
+  if (result.images.length) last.captured = true;
+  return result;
 }
 
 export async function openResult(page: Page, { server_id, message_id, radius }: OpenResultArgs, signal: AbortSignal) {
@@ -482,22 +508,14 @@ export async function openResult(page: Page, { server_id, message_id, radius }: 
         button.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
     }, { current, message_id, timeline });
     signal.throwIfAborted();
-    const options = { around: message_id, radius };
     if (last?.server === server_id && last.channel === current && last.id === message_id) {
-      const unchanged = () => last.state.evaluate((s, channel) => s.position(channel), current);
-      if (await unchanged()) {
-        signal.throwIfAborted();
-        // A text-only jump may have returned before the highlight was painted.
-        const result = await conversation(page, server_id, current, { ...options, repeat: last.captured });
-        if (await unchanged()) {
-          signal.throwIfAborted();
-          if (result.images.length) last.captured = true;
-          keep = true;
-          return result;
-        }
+      const result = await rereadJump(page, last, radius, signal);
+      if (result) {
+        keep = true;
+        return result;
       }
     }
-    // A validated reread uses the conversation, not the search panel.
+    // Only a fresh Jump may move the search panel.
     signal.throwIfAborted();
     if (!visibleText) await item.scrollIntoViewIfNeeded();
     if (last) {
@@ -509,15 +527,8 @@ export async function openResult(page: Page, { server_id, message_id, radius }: 
     // image result can target its media viewer instead of the result.
     const state = await item.evaluateHandle(jump, { id: message_id, server: server_id, timeline, results });
     pending = state;
-    const onNavigate = (frame: Frame) => {
-      if (frame !== page.mainFrame()) return;
-      page.off('framenavigated', onNavigate);
-      jumps.delete(page);
-      void state.dispose();
-    };
     const remember = (channel: string) => {
-      page.on('framenavigated', onNavigate);
-      jumps.set(page, { server: server_id, channel, id: message_id, state, onNavigate, captured: false });
+      rememberJump(page, state, server_id, channel, message_id);
       pending = undefined;
     };
     if (radius === 0) {
@@ -536,7 +547,7 @@ export async function openResult(page: Page, { server_id, message_id, radius }: 
     await page.locator(`nav a[aria-current="page"][href="/channels/${server_id}/${channel}"]`).waitFor();
     // Discord can move the timeline while painting the jump. Track its
     // destination after that transition, but before the first screenshot.
-    const result = await conversation(page, server_id, channel, options, async () => {
+    const result = await conversation(page, server_id, channel, { around: message_id, radius }, async () => {
       if (!await state.evaluate((s, id) => s.position(id, true), channel)) return;
       remember(channel);
     });

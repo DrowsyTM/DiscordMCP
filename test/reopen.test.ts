@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
-import { chromium, type Browser, type Page, type PageScreenshotOptions } from 'playwright-core';
-import sharp from 'sharp';
+import type { Browser, Page } from 'playwright-core';
 import { forgetJump, openResult, scrollChannel } from '../src/messages.ts';
+import { launchBrowser } from '../test-support/browser.ts';
+import { duringCapture, openChannel, solid } from '../test-support/images.ts';
 
 let browser: Browser;
 let page: Page;
@@ -10,18 +11,12 @@ const signal = new AbortController().signal;
 const open = (radius = 0, message_id = '1') => openResult(page, { server_id: '111', message_id, radius }, signal);
 
 before(async () => {
-  browser = await chromium.launch(process.env.DISCORD_MCP_BROWSER_PATH
-    ? { executablePath: process.env.DISCORD_MCP_BROWSER_PATH }
-    : { channel: process.platform === 'win32' ? 'msedge' : 'chrome' });
+  browser = await launchBrowser();
   page = await browser.newPage();
-  const pixel = await sharp({ create: { width: 32, height: 32, channels: 3, background: 'red' } }).png().toBuffer();
-  await page.route('**/*', route => route.request().resourceType() === 'image'
-    ? route.fulfill({ contentType: 'image/png', body: pixel })
-    : route.fulfill({ contentType: 'text/html', body: '<!doctype html>' }));
-  await page.goto('https://discord.com/channels/111/222');
+  await openChannel(page, await solid('red', 32, 32));
 });
 
-after(async () => { await browser?.close(); });
+after(() => browser?.close());
 
 async function show(media = '') {
   await page.setContent(`<title></title>
@@ -126,12 +121,7 @@ test('a repeat cannot bypass cancellation, server scope or a channel switch', as
 test('scrolling during the initial screenshot cannot become the remembered position', async t => {
   await show(`<div id="message-accessories-1"><div class="imageWrapper_test">
     <img width="32" height="32" src="https://media.discordapp.net/attachments/222/1/photo.png"></div></div>`);
-  const capture = page.screenshot.bind(page);
-  t.mock.method(page, 'screenshot', async (options?: PageScreenshotOptions) => {
-    const frame = await capture(options);
-    await page.locator('main [role=group]').evaluate(el => { el.scrollTop = 45; });
-    return frame;
-  }, { times: 1 });
+  duringCapture(t, page, () => page.locator('main [role=group]').evaluate(el => { el.scrollTop = 45; }));
   await open();
   assert.equal((await open()).images.length, 1);
   assert.equal(await page.title(), '11');

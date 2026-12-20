@@ -1,26 +1,22 @@
 import assert from 'node:assert/strict';
-import { after, before, test } from 'node:test';
-import { chromium, type Browser, type Page } from 'playwright-core';
+import { after, before, test, type TestContext } from 'node:test';
+import type { Browser, Page } from 'playwright-core';
 import sharp from 'sharp';
 import { timelineMedia } from '../src/media.ts';
 import { openResult, readMessages } from '../src/messages.ts';
+import { launchBrowser } from '../test-support/browser.ts';
+import { openChannel, solid } from '../test-support/images.ts';
 
 let browser: Browser;
 let page: Page;
 
 before(async () => {
-  browser = await chromium.launch(process.env.DISCORD_MCP_BROWSER_PATH
-    ? { executablePath: process.env.DISCORD_MCP_BROWSER_PATH }
-    : { channel: process.platform === 'win32' ? 'msedge' : 'chrome' });
+  browser = await launchBrowser();
   page = await browser.newPage();
-  const pixel = await sharp({ create: { width: 16, height: 16, channels: 3, background: 'blue' } }).png().toBuffer();
-  await page.route('**/*', route => route.request().resourceType() === 'image'
-    ? route.fulfill({ contentType: 'image/png', body: pixel })
-    : route.fulfill({ contentType: 'text/html', body: '<!doctype html>' }));
-  await page.goto('https://discord.com/channels/111/222');
+  await openChannel(page, await solid('blue', 16, 16));
 });
 
-after(async () => { await browser?.close(); });
+after(() => browser?.close());
 
 async function show() {
   const src = 'https://media.discordapp.net/attachments/222/1/photo.png';
@@ -43,26 +39,25 @@ async function show() {
   </ol></div></main>`);
 }
 
-async function discover() {
+async function discover(t: TestContext) {
   await show();
   await page.locator('[role=button]').click();
   const list = page.locator('ol');
   const state = await list.evaluateHandle(timelineMedia, '222');
+  t.after(() => state.dispose());
   await list.evaluate(readMessages, { channelId: '222', around: '2', radius: 1, mediaState: state });
   return state;
 }
 
 test('a bottom text jump can report exact clipped and placeholder omissions during the flash', async t => {
-  const state = await discover();
-  t.after(() => state.dispose());
+  const state = await discover(t);
   assert.deepEqual(await state.evaluate(s => s.clippedJump('2', 2500)), [
     { id: '1', position: 1, omitted: 'unavailable' }, { id: '1', position: 2, omitted: 'outside_view' }
   ]);
 });
 
 test('a newly mounted neighboring tile invalidates the sampled omissions', async t => {
-  const state = await discover();
-  t.after(() => state.dispose());
+  const state = await discover(t);
   const result = await state.evaluate(s => {
     requestAnimationFrame(() => {
       const area = document.querySelector('#message-accessories-1')!;
@@ -221,8 +216,7 @@ test('a tile that expands during the jump returns the settled, untinted image wi
 });
 
 test('a sibling highlight identifies only the row whose bounds it covers exactly', async t => {
-  const state = await discover();
-  t.after(() => state.dispose());
+  const state = await discover(t);
   await page.locator('#chat-messages-222-2').evaluate(row => {
     const wrapper = document.createElement('div');
     wrapper.style.position = 'relative';
@@ -237,8 +231,7 @@ test('a sibling highlight identifies only the row whose bounds it covers exactly
 });
 
 test('an unrelated flash, a moving hit or a changing placeholder cannot prove the final view', async t => {
-  const state = await discover();
-  t.after(() => state.dispose());
+  const state = await discover(t);
   await page.locator('.flashOverlay_test').evaluate(el => { el.style.transform = 'translateY(-50px)'; });
   assert.equal(await state.evaluate(s => s.clippedJump('2', 2500)), undefined);
   assert.equal(await state.evaluate(s => {
@@ -281,8 +274,7 @@ test('a delayed scroll revealing a loaded neighbor returns the settled preview, 
 });
 
 test('a hit above newer posts cannot settle just because the old view is at the bottom', async t => {
-  const state = await discover();
-  t.after(() => state.dispose());
+  const state = await discover(t);
   await page.locator('ol').evaluate(list => {
     list.insertAdjacentHTML('beforeend', '<li id="chat-messages-222-3" style="height:40px">Newer</li>');
     list.parentElement!.scrollTop = list.scrollHeight;

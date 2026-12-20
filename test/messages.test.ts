@@ -1,10 +1,9 @@
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
-import { chromium, type Browser, type Page } from 'playwright-core';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import { createServer } from '../src/tools.ts';
+import type { Browser, Page } from 'playwright-core';
 import { readMessages } from '../src/messages.ts';
+import { launchBrowser } from '../test-support/browser.ts';
+import { testClient } from '../test-support/tools.ts';
 
 const server = '100000000000000001';
 const channel = '200000000000000002';
@@ -13,13 +12,11 @@ let browser: Browser;
 let page: Page;
 
 before(async () => {
-  browser = await chromium.launch(process.env.DISCORD_MCP_BROWSER_PATH
-    ? { executablePath: process.env.DISCORD_MCP_BROWSER_PATH }
-    : { channel: process.platform === 'win32' ? 'msedge' : 'chrome' });
+  browser = await launchBrowser();
   page = await browser.newPage();
 });
 
-after(async () => { await browser?.close(); });
+after(() => browser?.close());
 
 // Each Discord timeline row has its own wrapper. Search can render the exact
 // same IDs elsewhere on the page, and a continuation can omit its author.
@@ -54,11 +51,8 @@ test('stale timeline cannot appear as the requested channel or an empty result',
 });
 
 test('server tools reject missing, mixed, DM and multi-line scopes before touching the session', async () => {
-  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
-  const mcp = createServer(() => { throw Error('Unexpected browser access'); });
-  const client = new Client({ name: 'scope-test', version: '1' });
-  await mcp.connect(serverTransport);
-  await client.connect(clientTransport);
+  const { client, connect } = testClient('scope-test', () => { throw Error('Unexpected browser access'); });
+  await connect();
   try {
     const search = (await client.listTools()).tools.find(tool => tool.name === 'search_server');
     const query = search?.inputSchema.properties?.query;

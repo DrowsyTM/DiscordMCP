@@ -1,18 +1,17 @@
 import assert from 'node:assert/strict';
 import { after, before, test, type TestContext } from 'node:test';
-import { chromium, type Browser } from 'playwright-core';
+import type { Browser, Page } from 'playwright-core';
 import { listChannels, listServers, readServerSnapshot } from '../src/navigation.ts';
+import { launchBrowser } from '../test-support/browser.ts';
 import { cases, fc } from '../test-support/properties.ts';
 
 let browser: Browser;
 
 before(async () => {
-  browser = await chromium.launch(process.env.DISCORD_MCP_BROWSER_PATH
-    ? { executablePath: process.env.DISCORD_MCP_BROWSER_PATH }
-    : { channel: process.platform === 'win32' ? 'msedge' : 'chrome' });
+  browser = await launchBrowser();
 });
 
-after(async () => { await browser?.close(); });
+after(() => browser?.close());
 
 async function sidebar(t: TestContext) {
   const page = await browser.newPage();
@@ -34,6 +33,16 @@ function rail(...ids: string[]) {
       <template><div data-dnd-name="Same name"><div role="treeitem" data-list-item-id="guildsnav___${id}"
         aria-selected="false" onclick="document.querySelector('#channels').innerHTML = '&lt;a href=/channels/${id}/10&gt;general&lt;/a&gt;'">${id}</div></div></template>`).join('')}
     </div><nav aria-label="Test (server)"><div id="channels"></div></nav>`;
+}
+
+async function abortCoveredClick(page: Page, server_id: string) {
+  const controller = new AbortController();
+  const pending = listChannels(page, { server_id }, controller.signal);
+  const cover = page.locator('#cover');
+  await cover.waitFor();
+  controller.abort();
+  await assert.rejects(pending, { name: 'AbortError' });
+  await cover.evaluate(node => node.remove());
 }
 
 const signal = new AbortController().signal;
@@ -116,13 +125,7 @@ test('property: stale folder hints select only the live server and restore unrel
       });
     };
     if (action === 'cancel') {
-      const controller = new AbortController();
-      const pending = listChannels(page, { server_id: target }, controller.signal);
-      const cover = page.locator('#cover');
-      await cover.waitFor();
-      controller.abort();
-      await assert.rejects(pending, { name: 'AbortError' });
-      await cover.evaluate(node => node.remove());
+      await abortCoveredClick(page, target);
       await checkRail();
     } else if (action === 'remove') {
       await assert.rejects(listChannels(page, { server_id: target }, signal),
@@ -219,13 +222,7 @@ test('aborting the server click restores the newly opened folder but preserves a
       }
     });
   });
-  const controller = new AbortController();
-  const pending = listChannels(page, { server_id: '2' }, controller.signal);
-  const cover = page.locator('#cover');
-  await cover.waitFor();
-  controller.abort();
-  await assert.rejects(pending, { name: 'AbortError' });
-  await cover.evaluate(node => node.remove());
+  await abortCoveredClick(page, '2');
   assert.equal(await page.locator('[aria-expanded="true"]').getAttribute('aria-owns'), 'folder-items-0');
   assert.equal(await page.locator('#channels a').count(), 0);
 });

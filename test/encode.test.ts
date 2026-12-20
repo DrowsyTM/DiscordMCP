@@ -3,12 +3,9 @@ import { test } from 'node:test';
 import type { ImageContent } from '@modelcontextprotocol/sdk/types.js';
 import sharp from 'sharp';
 import { encodePreview } from '../src/encode.ts';
+import { solid } from '../test-support/images.ts';
 
 const budget = 2 * 1024 * 1024;
-
-function solid(background: string, width = 32, height = 24) {
-  return sharp({ create: { width, height, channels: 3, background } }).png().toBuffer();
-}
 
 async function preview(frames: Buffer[], remaining = budget) {
   const result = await encodePreview(frames, remaining);

@@ -1,20 +1,19 @@
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
-import { chromium, type Browser, type Page } from 'playwright-core';
+import type { Browser, Page } from 'playwright-core';
+import { launchBrowser } from '../test-support/browser.ts';
 import { discover, enumerateServers } from '../src/folders.ts';
 
 let browser: Browser;
 let page: Page;
 
 before(async () => {
-  browser = await chromium.launch(process.env.DISCORD_MCP_BROWSER_PATH
-    ? { executablePath: process.env.DISCORD_MCP_BROWSER_PATH }
-    : { channel: process.platform === 'win32' ? 'msedge' : 'chrome' });
+  browser = await launchBrowser();
   page = await browser.newPage();
   page.setDefaultTimeout(1800);
 });
 
-after(async () => { await browser?.close(); });
+after(() => browser?.close());
 
 async function rail(blocked = '') {
   await page.setContent('<div role="tree" data-list-id="guildsnav"></div>');

@@ -38,8 +38,8 @@ async function hasMotion(frames: Buffer[], sharp: typeof SharpFactory) {
   return false;
 }
 
-function pngBlock(png: Buffer, frameCount: number) {
-  return { block: { type: 'image' as const, data: png.toString('base64'), mimeType: 'image/png' }, frameCount };
+function imageBlock(bytes: Buffer, mimeType: 'image/png' | 'image/jpeg', frameCount: number) {
+  return { block: { type: 'image' as const, data: bytes.toString('base64'), mimeType }, frameCount };
 }
 
 export async function encodePreview(
@@ -50,19 +50,17 @@ export async function encodePreview(
   if (!maxBytes) return null;
   const first = frames[0];
   const fits = fitsPng(first, maxBytes);
-  if (frames.length === 1 && fits) return pngBlock(first, 1);
+  if (frames.length === 1 && fits) return imageBlock(first, 'image/png', 1);
 
   const sharp = await loadSharp();
-  const frameCount = await hasMotion(frames, sharp) ? frames.length : 1;
-  if (frameCount === 1 && fits) return pngBlock(first, 1);
+  const frameCount = frames.length > 1 && await hasMotion(frames, sharp) ? frames.length : 1;
+  if (frameCount === 1 && fits) return imageBlock(first, 'image/png', 1);
   const image = frameCount === 1 ? sharp(first) : sharp(frames, { join: { across: frameCount } });
   const png = await image.resize(maxEdge, maxEdge, fit).png().toBuffer();
-  if (png.length <= maxBytes) return pngBlock(png, frameCount);
+  if (png.length <= maxBytes) return imageBlock(png, 'image/png', frameCount);
   for (const quality of [82, 60]) {
     const jpeg = await sharp(png).jpeg({ quality }).toBuffer();
-    if (jpeg.length <= maxBytes) {
-      return { block: { type: 'image', data: jpeg.toString('base64'), mimeType: 'image/jpeg' }, frameCount };
-    }
+    if (jpeg.length <= maxBytes) return imageBlock(jpeg, 'image/jpeg', frameCount);
   }
   return null;
 }

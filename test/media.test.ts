@@ -2,15 +2,15 @@ import assert from 'node:assert/strict';
 import { createServer as createHttpServer } from 'node:http';
 import { once } from 'node:events';
 import { after, before, test, type TestContext } from 'node:test';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import { chromium, type Browser, type Page, type PageScreenshotOptions } from 'playwright-core';
+import type { Browser, Page, PageScreenshotOptions } from 'playwright-core';
 import sharp, { type OutputInfo, type Sharp } from 'sharp';
 import { z } from 'zod';
-import { createServer } from '../src/tools.ts';
+import { launchBrowser } from '../test-support/browser.ts';
+import { duringCapture, solid } from '../test-support/images.ts';
 import { fc, cases } from '../test-support/properties.ts';
+import { testClient } from '../test-support/tools.ts';
 
-const client = new Client({ name: 'media-test', version: '1' });
+const { client, connect } = testClient('media-test', run => run(page));
 const channel = { server_id: '111', channel_id: '222' };
 const url = 'https://discord.com/channels/111/222';
 const host = 'https://media.discordapp.net';
@@ -34,9 +34,7 @@ const colors = {
 const movie = Buffer.from('GkXfo59ChoEBQveBAULygQRC84EIQoKEd2VibUKHgQJChYECGFOAZwH/////////EU2bdKtNu4tTq4QVSalmU6yBoU27i1OrhBZUrmtTrIHLTbuMU6uEElTDZ1OsggEY7AEAAAAAAABoAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAVSalmpSrXsYMPQkBNgIxMYXZmNjEuNy4xMDBXQYxMYXZmNjEuNy4xMDAWVK5ryK4BAAAAAAAAP9eBAXPFiJTbJV7JWcWunIEAIrWcg3VuZIiBAIaFVl9WUDiDgQEj44OEBfXhAOCQsIEQuoEQmoECVbCEVbmBARJUw2fXc3OfY8CAZ8iZRaOHRU5DT0RFUkSHjExhdmY2MS43LjEwMHNzsmPAi2PFiJTbJV7JWcWuZ8ihRaOHRU5DT0RFUkSHlExhdmM2MS4xOS4xMDEgbGlidnB4H0O2dUEs54EAo6OBAACAEAIAnQEqEAAQAABHCIWFiIWEiAICAAwNYAD+/6tQgKOYgQBkALEBAAUQrAAYADAoL/QAIAD+2xAAo5iBAMgAsQEABRCsABgAMCgv9AAgAP7bEACjmIEBLACxAQAFEKwAGAAwKC/0ACAA/t0QAKOYgQGQALEBAAUQrAAYADAoL/QAIAD+2xAAo5iBAfQAsQEABRCsABgAMCgv9AAgAP7bEACjmIECWACxAQAFEKwAGAAwKC/0ACAA/tsQAKOYgQK8ALEBAAUQEBRgAMCgv9AAEAD+8WkAo5iBAyAAsQEABRCsABgAMCgv9AAgAP7bEACjmIEDhACxAQAFEKwAGAAwKC/0ACAA/t0QAKOYgQPoALEBAAUQrAAYADAoL/QAIAD+2xAAH0O2dZ7nggRMo5iBAAAAsQEABRCsABgAMCgv9AAgAP7bEAA=', 'base64');
 
 before(async () => {
-  browser = await chromium.launch(process.env.DISCORD_MCP_BROWSER_PATH
-    ? { executablePath: process.env.DISCORD_MCP_BROWSER_PATH }
-    : { channel: process.platform === 'win32' ? 'msedge' : 'chrome' });
+  browser = await launchBrowser();
   page = await browser.newPage({ viewport: { width: 1600, height: 720 } });
   page.setDefaultTimeout(2500);
   const frames = Buffer.concat(Array.from({ length: 12 }, (_, i) => Buffer.alloc(16 * 16 * 3, 20 * i)));
@@ -44,9 +42,9 @@ before(async () => {
     .gif({ delay: 100, loop: 0 }).toBuffer();
   const png: Record<string, Buffer> = {};
   for (const color of Object.keys(colors)) {
-    png[`${color}.png`] = await sharp({ create: { width: 16, height: 16, channels: 3, background: color } }).png().toBuffer();
+    png[`${color}.png`] = await solid(color, 16, 16);
   }
-  png['portrait.png'] = await sharp({ create: { width: 287, height: 384, channels: 3, background: 'blue' } }).png().toBuffer();
+  png['portrait.png'] = await solid('blue', 287, 384);
   await page.route('**/*', route => {
     const target = route.request().url();
     requests.push(target);
@@ -58,9 +56,7 @@ before(async () => {
     return route.abort();
   });
   await page.goto(url);
-  const [local, remote] = InMemoryTransport.createLinkedPair();
-  await createServer(run => run(page)).connect(remote);
-  await client.connect(local);
+  await connect();
 });
 
 after(async () => {
@@ -546,35 +542,24 @@ test('clipped, concealed, covered and broken attachments omit pixels without scr
   assert.equal(await top(), before);
 });
 
-// Change the real page immediately after Chromium returns pixels, before the
-// reader can accept them. No timer races with screenshot or sampling latency.
-function duringCapture(t: TestContext, mutate: () => void) {
-  const capture = page.screenshot.bind(page);
-  t.mock.method(page, 'screenshot', async (options?: PageScreenshotOptions) => {
-    const bytes = await capture(options);
-    await page.evaluate(mutate);
-    return bytes;
-  }, { times: 1 });
-}
-
 test('a row moving during capture invalidates the frame', async t => {
   await show(row(10, tile(1, 'motion.gif')));
-  duringCapture(t, () => {
+  duringCapture(t, page, () => page.evaluate(() => {
     const row = document.querySelector('li');
     if (!row) throw Error('Missing row');
     row.style.transform = 'translateX(80px)';
-  });
+  }));
   const { messages } = await read(0);
   assert.deepEqual(messages[0].previews, [{ position: 1, omitted: 'unavailable' }]);
 });
 
 test('switching channels mid-capture aborts the entire response', async t => {
   await show(row(10, tile(1, 'blue.png')));
-  duringCapture(t, () => {
+  duringCapture(t, page, () => page.evaluate(() => {
     const link = document.querySelector<HTMLAnchorElement>('nav a');
     if (!link) throw Error('Missing channel link');
     link.href = '/channels/111/333';
-  });
+  }));
   const result = await scroll();
   assert.equal(result.isError, true);
   assert.deepEqual(result.content.map(block => block.type), ['text']);

@@ -1,19 +1,12 @@
-import type { JSHandle, Locator, Page } from 'playwright-core';
+import type { Locator, Page } from 'playwright-core';
 import { unobstructed, visibleDialogs } from './dialogs.ts';
+import { pageFunction, readWaitResult } from './page.ts';
 
 export const guildTree = '[role="tree"][data-list-id="guildsnav"]';
 export const guild = '[data-dnd-name] > div[role="treeitem"][data-list-item-id^="guildsnav___"][aria-selected]:not([aria-expanded])';
 const folder = '[role="treeitem"][aria-owns^="folder-items-"][aria-expanded]';
 const loading = '[aria-busy="true"], [aria-owns^="folder-items-"]:not([aria-expanded])';
 const rail = { guildTree, guild, folder, loading };
-
-async function readResult<T>(result: JSHandle<T>) {
-  try {
-    return (await result.jsonValue())!;
-  } finally {
-    await result.dispose();
-  }
-}
 
 function readFolders({ guildTree, guild, folder, loading, target, opened, total, allowEmpty }: typeof rail & {
   target?: string; opened?: string[]; total: number; allowEmpty?: boolean;
@@ -50,7 +43,8 @@ function readFolders({ guildTree, guild, folder, loading, target, opened, total,
 async function closedFolders(page: Page, total: number, search?: Expansion) {
   const input = { ...rail, target: search?.target, opened: search?.opened, total };
   try {
-    return await readResult(await page.waitForFunction(readFolders, input, { signal: search?.signal }));
+    const ready = await page.waitForFunction(readFolders, input, { signal: search?.signal });
+    return (await readWaitResult(ready))!;
   } catch (error) {
     // Home mounts first and has no separate empty-account marker. Give guilds
     // the normal view deadline, then accept only a still-idle Home-only rail.
@@ -209,11 +203,7 @@ function readRail({ guildTree, guild, folder, loading, expected }: typeof rail &
   if (servers.length) return servers;
 }
 
-// Playwright serializes only the evaluated function, not its imports.
-const evaluateRail = new Function('input', `"use strict";
-  ${unobstructed}
-  return (${readRail})(input);
-`) as typeof readRail;
+const evaluateRail = pageFunction(readRail, unobstructed);
 
 export async function expandedServers(page: Page) {
   const result = await page.evaluate(evaluateRail, rail);
@@ -229,7 +219,7 @@ export async function enumerateServers(page: Page) {
     for (;;) {
       await setExpanded(page, groups, true, { opened });
       const result = await page.waitForFunction(evaluateRail, { ...rail, expected: { opened, total } });
-      const next = await readResult(result);
+      const next = (await readWaitResult(result))!;
       if (Array.isArray(next)) return next;
       groups = next.more;
     }

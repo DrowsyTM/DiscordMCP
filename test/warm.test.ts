@@ -1,15 +1,15 @@
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import { chromium, type Browser, type Page } from 'playwright-core';
+import type { Browser, Page } from 'playwright-core';
 import sharp from 'sharp';
-import { createServer } from '../src/tools.ts';
 import { readChannel } from '../src/messages.ts';
 import { withDialogs } from '../src/dialogs.ts';
+import { launchBrowser } from '../test-support/browser.ts';
+import { openChannel, solid } from '../test-support/images.ts';
 import { fc, cases } from '../test-support/properties.ts';
+import { testClient } from '../test-support/tools.ts';
 
-const client = new Client({ name: 'warm-test', version: '1' });
+const { client, connect, callTool } = testClient('warm-test', run => run(page));
 const channel = { server_id: '111', channel_id: '222' };
 const view = `<div role="tree" data-list-id="guildsnav"><div data-dnd-name="Server">
   <div role="treeitem" data-list-item-id="guildsnav___111" aria-selected="true">Server</div>
@@ -30,19 +30,11 @@ let browser: Browser;
 let page: Page;
 
 before(async () => {
-  browser = await chromium.launch(process.env.DISCORD_MCP_BROWSER_PATH
-    ? { executablePath: process.env.DISCORD_MCP_BROWSER_PATH }
-    : { channel: process.platform === 'win32' ? 'msedge' : 'chrome' });
+  browser = await launchBrowser();
   page = await browser.newPage();
   page.setDefaultTimeout(1800);
-  const png = await sharp({ create: { width: 32, height: 32, channels: 3, background: 'red' } }).png().toBuffer();
-  await page.route('**/*', route => route.request().resourceType() === 'image'
-    ? route.fulfill({ contentType: 'image/png', body: png })
-    : route.fulfill({ contentType: 'text/html', body: '<!doctype html>' }));
-  await page.goto('https://discord.com/channels/111/222');
-  const [local, remote] = InMemoryTransport.createLinkedPair();
-  await createServer(run => run(page)).connect(remote);
-  await client.connect(local);
+  await openChannel(page, await solid('red', 32, 32));
+  await connect();
 });
 
 after(async () => {
@@ -53,11 +45,8 @@ after(async () => {
 async function read(html: string, scrollTop = 0) {
   await page.setContent(html);
   if (scrollTop) await page.locator('main [role=group]').evaluate((pane, y) => { pane.scrollTop = y; }, scrollTop);
-  const result = await client.callTool({ name: 'read_channel', arguments: channel });
-  assert.ok(!('toolResult' in result));
-  const first = result.content[0];
-  assert.equal(first.type, 'text');
-  return { error: result.isError, text: first.text, images: result.content.slice(1) };
+  const { isError, text, content } = await callTool('read_channel', channel);
+  return { error: isError, text, images: content.slice(1) };
 }
 
 test('selected and newly opened channels yield the same ordered, grouped messages', async () => {
@@ -166,18 +155,16 @@ test('a boundary read sees edits and captures a formerly clipped attachment when
       <img alt="sample" src="https://media.discordapp.net/attachments/222/8/sample.png">
     </div>`));
   const args = { ...channel, direction: 'newer' };
-  const clipped = await client.callTool({ name: 'scroll_channel', arguments: args });
-  assert.ok(!('toolResult' in clipped) && clipped.content[0].type === 'text');
+  const clipped = await callTool('scroll_channel', args);
   assert.equal(clipped.content.length, 1);
-  assert.deepEqual(JSON.parse(clipped.content[0].text).messages[1].previews, [{ position: 1, omitted: 'outside_view' }]);
+  assert.deepEqual(JSON.parse(clipped.text).messages[1].previews, [{ position: 1, omitted: 'outside_view' }]);
   await page.evaluate(() => {
     document.querySelector<HTMLElement>('.imageWrapper_test')!.style.width = '64px';
     document.getElementById('message-content-8')!.textContent = 'Edited';
   });
-  const visible = await client.callTool({ name: 'scroll_channel', arguments: args });
-  assert.ok(!('toolResult' in visible) && visible.content[0].type === 'text');
+  const visible = await callTool('scroll_channel', args);
   assert.equal(visible.content[1].type, 'image');
-  assert.deepEqual(JSON.parse(visible.content[0].text).messages[1], {
+  assert.deepEqual(JSON.parse(visible.text).messages[1], {
     ...expected.messages[1], content: 'Edited', media: ['sample'],
     previews: [{ position: 1, block_index: 1, frame_count: 1, kind: 'image' }],
   });
@@ -185,24 +172,21 @@ test('a boundary read sees edits and captures a formerly clipped attachment when
 
 test('a selected server reflects sidebar changes and never lists through a blocking dialog', async () => {
   await page.setContent(view);
-  const list = () => client.callTool({ name: 'list_channels', arguments: { server_id: '111' } });
+  const list = () => callTool('list_channels', { server_id: '111' });
   const before = await list();
-  assert.ok(!('toolResult' in before) && before.content[0].type === 'text');
-  assert.equal(JSON.parse(before.content[0].text).channels.length, 2);
+  assert.equal(JSON.parse(before.text).channels.length, 2);
   await page.evaluate(() => {
     document.links[0].hidden = true;
     document.links[1].innerText = 'Renamed';
   });
   const changed = await list();
-  assert.ok(!('toolResult' in changed) && changed.content[0].type === 'text');
-  assert.deepEqual(JSON.parse(changed.content[0].text).channels, [
+  assert.deepEqual(JSON.parse(changed.text).channels, [
     { id: '222', name: 'Renamed', label: 'chat (text channel), Muted', readable: true }
   ]);
   await page.setContent(view + '<div role="alertdialog" aria-label="Verify account">Review</div>');
   const blocked = await list();
-  assert.ok(!('toolResult' in blocked) && blocked.content[0].type === 'text');
   assert.equal(blocked.isError, true);
-  assert.match(blocked.content[0].text, /Verify account/);
+  assert.match(blocked.text, /Verify account/);
 });
 
 test('a verification dialog inside a shadow root blocks all current-view tools', async () => {
@@ -216,19 +200,17 @@ test('a verification dialog inside a shadow root blocks all current-view tools',
     ['read_channel', channel],
     ['scroll_channel', { ...channel, direction: 'newer' }],
   ] as const) {
-    const result = await client.callTool({ name, arguments: args });
-    assert.ok(!('toolResult' in result) && result.content[0].type === 'text');
+    const result = await callTool(name, args);
     assert.equal(result.isError, true, name);
-    assert.match(result.content[0].text, /Verify account/);
+    assert.match(result.text, /Verify account/);
   }
 });
 
 test('scrolling away from a boundary returns the newly visible rows, not the old snapshot', async () => {
   await page.setContent(view + '<style>[role=group]{height:90px;overflow:auto}ol{margin:0}li{height:100px}</style>');
   for (const [direction, id] of [['older', '7'], ['newer', '8'], ['newer', '8'], ['older', '7']]) {
-    const result = await client.callTool({ name: 'scroll_channel', arguments: { ...channel, direction } });
-    assert.ok(!('toolResult' in result) && result.content[0].type === 'text');
-    const messages = JSON.parse(result.content[0].text).messages;
+    const result = await callTool('scroll_channel', { ...channel, direction });
+    const messages = JSON.parse(result.text).messages;
     assert.equal(direction === 'older' ? messages[0].id : messages.at(-1).id, id);
   }
 });
@@ -246,15 +228,14 @@ test('property: reopening a hit after edits and navigation returns current text,
   });
   const server_id = channel.server_id;
   async function checkHit(content: string, photo: string, radius: number) {
-    const result = await client.callTool({ name: 'open_result', arguments: { server_id, message_id: '8', radius } });
-    assert.ok(!('toolResult' in result) && result.content[0].type === 'text');
-    assert.equal(result.isError, undefined, result.content[0].text);
+    const result = await callTool('open_result', { server_id, message_id: '8', radius });
+    assert.equal(result.isError, undefined, result.text);
     const hit = { ...expected.messages[1], content };
     const post = photo === 'none' ? hit : {
       ...hit, media: [photo], previews: [{ position: 1, kind: 'image', block_index: 1, frame_count: 1 }],
     };
     const neighbors = [expected.messages[0], post, { id: '9', author: null, timestamp: null, content: 'Third' }];
-    assert.deepEqual(JSON.parse(result.content[0].text), { ...channel, messages: radius ? neighbors : [post] });
+    assert.deepEqual(JSON.parse(result.text), { ...channel, messages: radius ? neighbors : [post] });
     assert.equal(result.content.length, photo === 'none' ? 1 : 2);
     if (photo !== 'none') {
       const image = result.content[1];
@@ -273,9 +254,8 @@ test('property: reopening a hit after edits and navigation returns current text,
             <div role="article" id="search-result-8">Second</div>
           </div></li></ul>
       </section>`);
-    const search = await client.callTool({ name: 'search_server', arguments: { server_id, query: 'Second' } });
-    assert.ok(!('toolResult' in search) && search.content[0].type === 'text');
-    assert.equal(search.isError, undefined, search.content[0].text);
+    const search = await callTool('search_server', { server_id, query: 'Second' });
+    assert.equal(search.isError, undefined, search.text);
     await checkHit('Second', 'none', 0);
     for (const [i, { action, photo, radius }] of steps.entries()) {
       if (action.startsWith('scroll')) {
@@ -380,10 +360,9 @@ test(`scrolling older moves only the timeline after history prepends (remount: $
       }));
     }, { once: true });
   }, remount);
-  const result = await client.callTool({ name: 'scroll_channel', arguments: { ...channel, direction: 'older' } });
-  assert.ok(!('toolResult' in result) && result.content[0].type === 'text');
-  assert.equal(result.isError, undefined, result.content[0].text);
-  assert.equal(JSON.parse(result.content[0].text).messages[0].content, 'Loaded');
+  const result = await callTool('scroll_channel', { ...channel, direction: 'older' });
+  assert.equal(result.isError, undefined, result.text);
+  assert.equal(JSON.parse(result.text).messages[0].content, 'Loaded');
   assert.equal(await page.locator('#nested').evaluate(el => el.scrollTop), 120);
   assert.equal(await page.locator('[role=group]').evaluate(el => el.scrollTop), 220);
 });

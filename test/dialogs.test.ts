@@ -1,13 +1,12 @@
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
-import { chromium, type Browser, type Page } from 'playwright-core';
+import type { Browser, Page } from 'playwright-core';
 import { z } from 'zod';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import { createServer } from '../src/tools.ts';
 import { openResult } from '../src/messages.ts';
-import sharp from 'sharp';
+import { launchBrowser } from '../test-support/browser.ts';
+import { solid } from '../test-support/images.ts';
 import { fc, cases } from '../test-support/properties.ts';
+import { testClient } from '../test-support/tools.ts';
 
 const serverId = '100000000000000001';
 const channelId = '200000000000000002';
@@ -18,34 +17,23 @@ const sidebar = `
   <nav aria-label="Server (server)"><div id="channels"><li data-dnd-name="chat">
     <a href="/channels/${serverId}/${channelId}" aria-label="chat (text channel)">chat</a>
   </li></div></nav>`;
+const selectedSidebar = sidebar.replace('<a href', '<a aria-current="page" href');
 const promo = `<div role="dialog" aria-modal="true" aria-label="Try Nitro">
   <button onclick="document.title='claimed'">Start free trial</button>
   <button aria-label="Close" onclick="this.parentElement.remove()">X</button>
 </div>`;
-const client = new Client({ name: 'dialog-test', version: '1' });
 let browser: Browser;
 let page: Page;
-
-async function callTool(name: string, args?: Record<string, unknown>) {
-  const result = await client.callTool(args ? { name, arguments: args } : { name });
-  assert.ok(!('toolResult' in result));
-  const first = result.content[0];
-  assert.equal(first.type, 'text');
-  return { text: first.text, content: result.content, isError: result.isError };
-}
+const { client, connect, callTool } = testClient('dialog-test', run => run(page));
 
 before(async () => {
-  browser = await chromium.launch(process.env.DISCORD_MCP_BROWSER_PATH
-    ? { executablePath: process.env.DISCORD_MCP_BROWSER_PATH }
-    : { channel: process.platform === 'win32' ? 'msedge' : 'chrome' });
+  browser = await launchBrowser();
   page = await browser.newPage();
   page.setDefaultTimeout(1800);
   // Local HTML only. No Discord session or network access.
   await page.route('**/*', route => route.fulfill({ contentType: 'text/html', body: sidebar }));
   await page.goto('https://discord.com/channels/@me');
-  const [local, remote] = InMemoryTransport.createLinkedPair();
-  await createServer(run => run(page)).connect(remote);
-  await client.connect(local);
+  await connect();
 });
 
 after(async () => {
@@ -116,7 +104,7 @@ test('list_channels distinguishes collapsed, muted and voice channels', async ()
 });
 
 test('opening an image result activates the result, not the media preview', async () => {
-  await page.setContent(sidebar.replace('<a href', '<a aria-current="page" href') + `
+  await page.setContent(selectedSidebar + `
     <section aria-label="Search Results"><ul><li role="listitem">
       <div role="button" onclick="document.querySelector('main').hidden=false">
         <div role="article" id="search-result-999">
@@ -133,7 +121,7 @@ test('opening an image result activates the result, not the media preview', asyn
 });
 
 async function searchPanel(body: string, onSubmit = '') {
-  await page.setContent(sidebar.replace('<a href', '<a aria-current="page" href') + `<title></title>
+  await page.setContent(selectedSidebar + `<title></title>
     <div role="combobox" aria-label="Search Server" aria-controls="menu" contenteditable="true"></div>
     <div id="menu"><div role="option">Search for example</div></div>
     <section aria-label="Search Results" hidden>${body}</section>
@@ -151,7 +139,7 @@ async function searchPanel(body: string, onSubmit = '') {
 }
 
 test('unresolved search filters never submit a broader query and a correction can run immediately', async () => {
-  await page.setContent(sidebar.replace('<a href', '<a aria-current="page" href') + `<title>idle</title>
+  await page.setContent(selectedSidebar + `<title>idle</title>
     <div role="combobox" aria-label="Search Server" aria-controls="menu" contenteditable="true"></div>
     <button role="button" onclick="this.previousElementSibling.textContent=''">Clear</button>
     <div id="menu"><div role="option" onclick="document.title='submitted';document.querySelector('section').hidden=false">Search for</div></div>
@@ -173,7 +161,7 @@ test('unresolved search filters never submit a broader query and a correction ca
 
 test('search waits for native on: and during: date filters before selecting the menu option', async () => {
   for (const date of ['on:', 'during:']) {
-    await page.setContent(sidebar.replace('<a href', '<a aria-current="page" href') + `<title></title>
+    await page.setContent(selectedSidebar + `<title></title>
       <div role="combobox" aria-label="Search Server" aria-controls="menu" contenteditable="true"></div>
       <div id="menu"><div role="option">Search for</div></div>
       <section aria-label="Search Results" hidden><header><span role="status">0 Results</span></header></section>
@@ -194,7 +182,7 @@ test('search waits for native on: and during: date filters before selecting the 
 });
 
 test('a resolved date without the requested keyword cannot submit a broader search', async () => {
-  await page.setContent(sidebar.replace('<a href', '<a aria-current="page" href') + `<title>idle</title>
+  await page.setContent(selectedSidebar + `<title>idle</title>
     <div role="combobox" aria-label="Search Server" aria-controls="menu" contenteditable="true"></div>
     <div id="menu"><div role="option" onclick="document.title='submitted'">Search for</div></div>`);
   await page.locator('[role=combobox]').evaluate(field => {
@@ -224,7 +212,7 @@ for (const stalled of [false, true]) test(`property: native search ${stalled ? '
     const query = terms.join(separator);
     const filters = terms.filter(term => term.includes(':'));
     const search = (query: string) => callTool('search_server', { server_id: serverId, query });
-    await page.setContent(sidebar.replace('<a href', '<a aria-current="page" href') + `<title></title>
+    await page.setContent(selectedSidebar + `<title></title>
       <div role="combobox" aria-label="Search Server" aria-controls="menu" contenteditable="true" style="white-space:pre-wrap">my draft</div>
       <button role="button" onclick="this.previousElementSibling.textContent='';document.querySelector('section').hidden=true">Clear</button>
       <div id="menu"><div role="option">Search for</div></div>
@@ -288,7 +276,7 @@ for (const stalled of [false, true]) test(`property: native search ${stalled ? '
 });
 
 test('a search with a nonbreaking separator can be replaced after switching channels in the same server', async () => {
-  await page.setContent(sidebar.replace('<a href', '<a aria-current="page" href') + `<title></title>
+  await page.setContent(selectedSidebar + `<title></title>
     <div role="combobox" aria-label="Search Server" aria-controls="menu" contenteditable="true"></div>
     <button role="button" onclick="this.previousElementSibling.textContent=''; document.querySelector('section').remove()">Clear</button>
     <div id="menu"><div role="option">Search for</div></div>`);
@@ -328,7 +316,7 @@ for (const change of ['edit', 'restore', 'replace']) test(`a manual ${change} in
 
 test('a rejected search preserves manual drafts, user edits and a changed scope', async () => {
   for (const change of ['prefilled', 'edited', 'focus', 'scope']) {
-    await page.setContent(sidebar.replace('<a href', '<a aria-current="page" href') + `<title>idle</title>
+    await page.setContent(selectedSidebar + `<title>idle</title>
       <div role="combobox" aria-label="Search Server" aria-controls="menu" contenteditable="true">${change === 'prefilled' ? 'my draft' : ''}</div>
       <button role="button" onclick="this.previousElementSibling.textContent=''">Clear</button>
       <div id="menu"><div role="option" onclick="document.title='submitted'">Search for</div></div>
@@ -351,6 +339,22 @@ test('a rejected search preserves manual drafts, user edits and a changed scope'
 
 const firstHit = `<div role="article" id="search-result-91">First</div>`;
 
+test('an overlapping call cannot use the tab until the pending search finishes', async () => {
+  const pending = searchPanel('<header><span id="pending" role="status">Searching</span></header>');
+  const status = page.locator('#pending');
+  await status.waitFor();
+  const overlapping = await callTool('list_servers');
+  await status.evaluate(el => { el.textContent = 'No Results'; });
+  const search = await pending;
+
+  assert.equal(overlapping.isError, true);
+  assert.match(overlapping.text, /Discord is busy/);
+  assert.equal(search.isError, undefined, search.text);
+  assert.deepEqual(JSON.parse(search.text), { server_id: serverId, query: 'example', count_label: 'No Results', messages: [] });
+  const next = await callTool('list_servers');
+  assert.deepEqual(JSON.parse(next.text), { servers: [{ id: serverId, name: 'Server' }] });
+});
+
 test('the search page includes image labels mounted one paint after the articles', async () => {
   const result = await searchPanel(`<header>1 Result</header><ul id="search-results" role="group">${firstHit}</ul>`, `
     const article = panel.querySelector('[role=article]');
@@ -366,6 +370,28 @@ test('the search page includes image labels mounted one paint after the articles
   assert.deepEqual(result.content.map(block => block.type), ['text']);
   const hits = z.object({ messages: z.array(z.object({ media: z.array(z.string()) })) }).parse(JSON.parse(result.text));
   assert.deepEqual(hits.messages[0].media, ['photo']);
+});
+
+test('search waits through a page replacement during the label paint without resubmitting', async () => {
+  const result = await searchPanel(`<header>1 Result</header>
+    <ul id="search-results" role="group">${firstHit}</ul>`, `
+    const list = panel.querySelector('ul');
+    // Each transient page is visible for two frames and absent for two.
+    // A read that started on a hit must recheck the page after paint.
+    let frame = 0;
+    function render() {
+      if (++frame === 12) {
+        list.innerHTML = '<div role="article" id="search-result-92">Settled</div>';
+        list.hidden = false;
+        return;
+      }
+      list.hidden = frame % 4 >= 2;
+      requestAnimationFrame(render);
+    }
+    requestAnimationFrame(render);`);
+  assert.equal(result.isError, undefined, result.text);
+  const hits = z.object({ messages: z.array(z.object({ id: z.string() })) }).parse(JSON.parse(result.text));
+  assert.deepEqual(hits.messages, [{ id: '92' }]);
 });
 
 test('search waits for the stated hits and excludes zero-size and transparent rows', async () => {
@@ -427,12 +453,12 @@ test('a blocker or changed channel at result time invalidates the search without
 });
 
 test('search stays text-only; opening a hit gives its gallery priority over newer posts', async () => {
-  const pixel = await sharp({ create: { width: 32, height: 32, channels: 3, background: 'blue' } }).png().toBuffer();
+  const pixel = await solid('blue', 32, 32);
   await page.route('https://media.discordapp.net/**', route => route.fulfill({ contentType: 'image/png', body: pixel }));
   const gallery = (id: number) => `<div id="message-accessories-${id}">${[1, 2].map(n =>
     `<span class="imageWrapper_test"><img alt="photo" src="https://media.discordapp.net/attachments/${channelId}/${id}${n}/pic.png"></span>`
   ).join('')}</div>`;
-  await page.setContent(sidebar.replace('<a href', '<a aria-current="page" href') + `
+  await page.setContent(selectedSidebar + `
     <div role="combobox" aria-label="Search Server" aria-controls="menu" contenteditable="true"></div>
     <div id="menu"><div role="option" onclick="document.querySelector('section').hidden=false">Search for photo</div></div>
     <section aria-label="Search Results" hidden><header>1 result</header>
@@ -491,7 +517,7 @@ test('search stays text-only; opening a hit gives its gallery priority over newe
 
 async function searchableConversation() {
   await page.goto(`https://discord.com/channels/${serverId}/${channelId}`);
-  await page.setContent(sidebar.replace('<a href', '<a aria-current="page" href') + `<title></title>
+  await page.setContent(selectedSidebar + `<title></title>
     <div role="combobox" aria-label="Search Server" aria-controls="menu" contenteditable="true"></div>
     <div id="menu"><div role="option" onclick="document.querySelector('section').hidden=false">Search for example</div></div>
     <section aria-label="Search Results" hidden><header>1 result</header>
@@ -570,7 +596,7 @@ test('a visible result is activated once, then wider reads reflect edits, attach
   await page.locator('[role=dialog]').evaluate(el => el.remove());
   // An inactive search invalidates reuse; a new activation is required.
   assert.match((await open(0)).text, /Opened/);
-  const blue = await sharp({ create: { width: 16, height: 16, channels: 3, background: 'blue' } }).png().toBuffer();
+  const blue = await solid('blue', 16, 16);
   await page.route('https://media.discordapp.net/**', route => route.fulfill({ contentType: 'image/png', body: blue }));
   await page.locator('#message-accessories-1').evaluate(async el => {
     el.innerHTML = '<div class="imageWrapper_test"><img src="https://media.discordapp.net/attachments/1/2/test.png"></div>';

@@ -24,6 +24,22 @@ export type ScrollArgs = z.infer<typeof scroll>;
 export type SearchArgs = z.infer<typeof search>;
 export type OpenResultArgs = z.infer<typeof jump>;
 
+// The SDK sends error.message to the caller. Keep browser call logs, local
+// profile paths and DOM previews out of tool results.
+function toolError(error: unknown) {
+  if (!(error instanceof Error)) return error;
+  if ('path' in error) {
+    return Error('Cannot access the Discord browser profile. Check the profile directory and permissions.', { cause: error });
+  }
+  if (error.name === 'TimeoutError') {
+    return Error('Discord did not show the expected view. Check the channel and connection or restart with --headed to inspect Discord.', { cause: error });
+  }
+  if (/^(?:browserType|page|locator|elementHandle|browserContext)\./.test(error.message)) {
+    return Error(`Browser action failed (${error.message.split(':')[0]}). Restart with --headed to inspect Discord.`, { cause: error });
+  }
+  return error;
+}
+
 export function createServer(
   withPage: <T>(run: (page: Page) => Promise<T>) => Promise<T>,
   openDiscord?: (page: Page) => Promise<boolean>,
@@ -32,10 +48,15 @@ export function createServer(
   let busy = false;
   const searches = new WeakMap<Page, { server: string; ids: Set<string> }>();
 
+  function currentHit(page: Page, { server_id, message_id }: OpenResultArgs) {
+    const search = searches.get(page);
+    return search?.server === server_id && search.ids.has(message_id);
+  }
+
   function tool<Shape extends z.ZodRawShape>(
     name: string, description: string, inputSchema: z.ZodObject<Shape, z.core.$strict>,
     action: (page: Page, args: z.output<typeof inputSchema>, signal: AbortSignal) =>
-      Promise<string | (Record<string, unknown> & { images?: ImageContent[] })>,
+      Promise<Record<string, unknown> & { images?: ImageContent[] }>,
     snapshot?: (page: Page, args: z.output<typeof inputSchema>) => Promise<string | null>,
   ) {
     server.registerTool<never, typeof inputSchema>(name, { description, inputSchema }, async (args, { signal }) => {
@@ -60,26 +81,12 @@ export function createServer(
           await openDiscord?.(page);
           if (new URL(page.url()).origin !== 'https://discord.com') throw Error('Discord Web is not open. Reconnect the MCP.');
           signal.throwIfAborted();
-          const output = await withDialogs(page, () => action(page, args, signal));
-          if (typeof output === 'string') return { content: [{ type: 'text' as const, text: output }] };
-          const { images = [], ...result } = output;
+          const { images = [], ...result } = await withDialogs(page, () => action(page, args, signal));
           return { content: [{ type: 'text' as const, text: JSON.stringify(result) }, ...images] };
         });
       } catch (error) {
         if (reading && !reading.isClosed()) await forgetJump(reading);
-        // The SDK sends error.message to the caller. Keep browser call logs,
-        // local profile paths and DOM previews out of tool results.
-        if (!(error instanceof Error)) throw error;
-        if ('path' in error) {
-          throw Error('Cannot access the Discord browser profile. Check the profile directory and permissions.', { cause: error });
-        }
-        if (error.name === 'TimeoutError') {
-          throw Error('Discord did not show the expected view. Check the channel and connection or restart with --headed to inspect Discord.', { cause: error });
-        }
-        if (/^(?:browserType|page|locator|elementHandle|browserContext)\./.test(error.message)) {
-          throw Error(`Browser action failed (${error.message.split(':')[0]}). Restart with --headed to inspect Discord.`, { cause: error });
-        }
-        throw error;
+        throw toolError(error);
       } finally {
         busy = false;
       }
@@ -107,16 +114,8 @@ export function createServer(
     });
   tool('open_result', 'Use Jump for media or context missing from a search hit. Pass a message ID from the current search results. Radius is loaded messages per side; use 0 for just the hit. Prioritizes the hit for media previews.',
     jump, async (page, args, signal) => {
-      const lastSearch = searches.get(page);
-      if (lastSearch?.server !== args.server_id || !lastSearch.ids.has(args.message_id)) {
-        await forgetJump(page);
-        throw Error('Run search_server again and select a message from its results.');
-      }
+      if (!currentHit(page, args)) throw Error('Run search_server again and select a message from its results.');
       return openResult(page, args, signal);
-    }, (page, args) => {
-      const search = searches.get(page);
-      return search?.server === args.server_id && search.ids.has(args.message_id)
-        ? readRememberedResult(page, args) : Promise.resolve(null);
-    });
+    }, async (page, args) => currentHit(page, args) ? readRememberedResult(page, args) : null);
   return server;
 }

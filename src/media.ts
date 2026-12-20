@@ -28,11 +28,11 @@ type Clip = { x: number; y: number; width: number; height: number };
 type Inspection = { omitted: Omission } | { clip: Clip; paused: boolean };
 type Capture = {
   index: number;
+  readonly clip: Clip;
   preview: Preview;
   frames: Buffer[];
   gif?: boolean;
   paused?: boolean;
-  clip?: Clip;
 };
 
 // Runs in Chromium. Keep DOM identity and signed sources in this closure;
@@ -110,13 +110,13 @@ export function timelineMedia(list: Element, channelId: string) {
         continue;
       }
       if (!URL.canParse(source)) continue;
-      const url = new URL(source);
-      if (!['https://cdn.discordapp.com', 'https://media.discordapp.net'].includes(url.origin)) continue;
+      const { origin, pathname } = new URL(source);
+      if (origin !== 'https://cdn.discordapp.com' && origin !== 'https://media.discordapp.net') continue;
       const video = media instanceof HTMLVideoElement;
-      const gif = /\.gif$/i.test(url.pathname) || !!tile.querySelector('[class*="gifTag_"], [aria-label="GIF"]') ||
-        tile.matches('[class*="gifVideo_"]') || /^\/external\/.*\/tenor\.mp4$/i.test(url.pathname);
+      const gif = /\.gif$/i.test(pathname) || !!tile.querySelector('[class*="gifTag_"], [aria-label="GIF"]') ||
+        tile.matches('[class*="gifVideo_"]') || /^\/external\/.*\/tenor\.mp4$/i.test(pathname);
       if (video && !gif) continue;
-      if (!url.pathname.startsWith('/attachments/') && !(gif && url.pathname.startsWith('/external/'))) continue;
+      if (!pathname.startsWith('/attachments/') && !(gif && pathname.startsWith('/external/'))) continue;
       const ready = !media.closest('[hidden]') && (video ? media.readyState >= 2 : media.complete && media.naturalWidth > 0) &&
         media.checkVisibility({ visibilityProperty: true, opacityProperty: true });
       if (best?.ready && (!ready || !video)) continue;
@@ -165,6 +165,7 @@ export function timelineMedia(list: Element, channelId: string) {
     let { left, top, right, bottom } = rect;
     for (let parent = el.parentElement; parent; parent = parent.parentElement) {
       const { overflowX, overflowY } = getComputedStyle(parent);
+      if (parent !== pane && overflowX === 'visible' && overflowY === 'visible') continue;
       const view = parent.getBoundingClientRect();
       if (parent === pane || overflowX !== 'visible') {
         left = Math.max(left, view.left, 0);
@@ -348,7 +349,12 @@ export function timelineMedia(list: Element, channelId: string) {
   };
 }
 
-const clipKeys: (keyof Clip)[] = ['x', 'y', 'width', 'height'];
+function validateClip(clip: Clip, check: Inspection) {
+  if ('omitted' in check) return check.omitted;
+  const { x, y, width, height } = check.clip;
+  if (clip.x !== x || clip.y !== y || clip.width !== width || clip.height !== height) return 'unavailable' as const;
+  return check;
+}
 
 // CDP takes document coordinates, whereas the inspected clip is in viewport
 // CSS pixels. Leave all coordinate conversions and font waits to Playwright.
@@ -392,15 +398,16 @@ async function fastPng(page: Page, clip: Clip, deadline: number) {
   }
 }
 
-async function sample(page: Page, state: JSHandle<MediaState>, item: Capture, deadline: number, initial?: Inspection):
+async function sample(page: Page, state: JSHandle<MediaState>, item: Capture, deadline: number):
   Promise<Omission | 'timeout' | undefined> {
+  const { clip } = item;
   const bounds = () => state.evaluate((s, index) => s.inspect(index), item.index);
-  const before = initial ?? await bounds();
-  if ('omitted' in before) return before.omitted;
-  const { clip } = before;
-  const previous = item.clip;
-  if (previous && clipKeys.some(key => clip[key] !== previous[key])) return 'unavailable';
-  item.clip = clip;
+  // The eligibility scan just approved the first frame. Recheck the same
+  // rectangle before each later frame and after every capture.
+  if (item.frames.length) {
+    const before = validateClip(clip, await bounds());
+    if (typeof before === 'string') return before;
+  }
   if (performance.now() >= deadline) return 'timeout';
   let frame;
   try {
@@ -421,9 +428,8 @@ async function sample(page: Page, state: JSHandle<MediaState>, item: Capture, de
     if (typeof error === 'object' && error && 'name' in error && error.name === 'TimeoutError') return 'timeout';
     throw error;
   }
-  const after = await bounds();
-  if ('omitted' in after) return after.omitted;
-  if (clipKeys.some(key => clip[key] !== after.clip[key])) return 'unavailable';
+  const after = validateClip(clip, await bounds());
+  if (typeof after === 'string') return after;
   item.paused = after.paused;
   item.frames.push(frame);
 }
@@ -447,9 +453,9 @@ export async function readConversation(
     }
     // Only the jump animation needs a longer wait; don't wait on nearby posts.
     const settleBy = performance.now() + (around ? 2500 : 400);
-    // The target can already be present before Discord paints the jump.
-    const paintBy = performance.now() + 100;
     if (around && !options.repeat) {
+      // The target can already be present before Discord paints the jump.
+      const paintBy = performance.now() + 100;
       const omissions = await state.evaluate((s, { hit, timeout }) => s.clippedJump(hit, timeout),
         { hit: around, timeout: settleBy - performance.now() });
       if (omissions) {
@@ -458,8 +464,9 @@ export async function readConversation(
         for (const { id, position, omitted } of omissions) (posts.get(id)!.previews ??= []).push({ position, omitted });
         return { ...view, images: [] };
       }
+      const wait = paintBy - performance.now();
+      if (wait > 0) await delay(wait);
     }
-    if (around && !options.repeat && performance.now() < paintBy) await delay(paintBy - performance.now());
     let refresh = !!around || pending;
     while (performance.now() < settleBy && await state.evaluate((s, hit) => s.settling(hit), around)) {
       refresh = true;
@@ -479,6 +486,7 @@ export async function readConversation(
     const posts = new Map(view.messages.map(m => [m.id, m]));
     const items = await state.evaluate(s => s.bind());
     const start = performance.now();
+    const deadline = start + 1000;
     function appendPreview(index: number) {
       const item = items[index];
       const preview: Preview = { position: item.position };
@@ -491,20 +499,20 @@ export async function readConversation(
         continue;
       }
       // Stop at the first capture: later tiles can change while taking the screenshot.
-      const { skipped, before } = await state.evaluate((s, i) => {
+      const { skipped, clip } = await state.evaluate((s, i) => {
         const skipped: Omission[] = [];
         for (; i < s.count; i++) {
           const check = s.inspect(i);
-          if ('clip' in check) return { skipped, before: check };
+          if ('clip' in check) return { skipped, clip: check.clip };
           skipped.push(check.omitted);
         }
         return { skipped };
       }, index);
       for (const reason of skipped) appendPreview(index++).omitted = reason;
-      if (!before) break;
+      if (!clip) break;
       const preview = appendPreview(index);
-      const target: Capture = { ...items[index], index, preview, frames: [] };
-      const reason = await sample(page, state, target, start + 1000, before);
+      const target: Capture = { index, clip, preview, gif: items[index].gif, frames: [] };
+      const reason = await sample(page, state, target, deadline);
       if (reason) preview.omitted = reason === 'timeout' ? 'unavailable' : reason;
       else selected.push(target);
     }
@@ -512,9 +520,9 @@ export async function readConversation(
     sampling: for (let round = 1; playing.length && round <= 2; round++) {
       await delay(Math.max(0, start + 250 * round - performance.now()));
       for (const item of playing) {
-        if (performance.now() - start >= 1000) break sampling;
+        if (performance.now() >= deadline) break sampling;
         if (item.preview.omitted || item.paused) continue;
-        const reason = await sample(page, state, item, start + 1000);
+        const reason = await sample(page, state, item, deadline);
         if (reason === 'timeout') break sampling;
         if (reason) item.preview.omitted = reason;
       }

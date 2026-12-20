@@ -4,6 +4,7 @@ import { timelineMedia } from './media.ts';
 import { readMessages, timeline } from './messages.ts';
 import { channelSelectors, readSidebar } from './navigation.ts';
 import { scrollDirections } from './step.ts';
+import { pageFunction } from './page.ts';
 import type { ChannelArgs, ListChannelsArgs, ScrollArgs } from './tools.ts';
 
 type Request = ListChannelsArgs | ChannelArgs | ScrollArgs;
@@ -67,16 +68,7 @@ function currentView({ guildTree, guild, sidebar, readable, category, timeline, 
   return JSON.stringify({ server_id, channel_id, can_scroll, messages });
 }
 
-// Playwright serializes only the evaluated function, not its imports. Bundle
-// the same local readers used on the slow path once. All data travels as args.
-const evaluateView = new Function('input', `"use strict";
-  ${unobstructed}
-  ${readSidebar}
-  ${readMessages}
-  ${scrollDirections}
-  ${timelineMedia}
-  return (${currentView})(input);
-`) as typeof currentView;
+const evaluateView = pageFunction(currentView, unobstructed, readSidebar, readMessages, scrollDirections, timelineMedia);
 
 export async function readCurrentView(page: Page, args: Request) {
   if ('expand_categories' in args && args.expand_categories) return null;

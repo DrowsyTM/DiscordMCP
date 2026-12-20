@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { constants, enableCompileCache } from 'node:module';
 import type { Page } from 'playwright-core';
 import { browserSession } from './browser.ts';
+import { readWaitResult } from './page.ts';
 
 // Static imports are already compiled by the time this entry point runs.
 const cache = enableCompileCache();
@@ -28,8 +29,7 @@ async function openDiscord(page: Page) {
     if (nav?.checkVisibility()) return 'ready';
     return !interactive && document.querySelector('form input[type="password"]')?.checkVisibility() && 'login';
   }, login, { polling: 200, timeout: login ? 300_000 : 15_000 });
-  const status = await state.jsonValue();
-  await state.dispose();
+  const status = await readWaitResult(state);
   if (status === 'login') {
     throw new Error('Discord login expired. Stop the MCP and run npm run login, then reconnect.');
   }
