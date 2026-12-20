@@ -1,21 +1,57 @@
-# Discord MCP
+<p align="center">
+  <img src="assets/logo.svg" width="88" height="88" alt="">
+</p>
+<h1 align="center">Discord MCP</h1>
+<p align="center">Read and search Discord from your AI assistant.</p>
+<p align="center">
+  <img src="https://img.shields.io/badge/Node.js-24%2B-559b70" alt="Node.js 24+">
+  <img src="https://img.shields.io/badge/MCP-stdio-6967d6" alt="MCP over stdio">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-358a90" alt="MIT license"></a>
+</p>
+<p align="center">
+  <a href="#quick-start">Quick start</a> · <a href="#tools">Tools</a> · <a href="#privacy-and-limits">Privacy</a> · <a href="#local-tests">Development</a>
+</p>
 
-A personal, read-only MCP for navigating Discord Web as the signed-in user. It uses the normal Discord interface in a dedicated browser profile, headless by default. No bot, server installation, application verification, or token in the project.
+<p align="center">
+  <picture>
+    <source media="(prefers-reduced-motion: reduce)" srcset="assets/demo-still.webp">
+    <img src="assets/demo.webp" width="888" alt="An assistant searches Harbor Club for the night ferry, opens the announcement and reads the timetable image: Pier 4 at 21:30.">
+  </picture>
+  <br>
+  <em>Real MCP calls replayed with fictional messages.</em>
+</p>
 
-**Account risk:** [Discord prohibits automating normal accounts outside the OAuth2/bot API](https://docs.discord.com/developers/topics/oauth2#bot-vs-user-accounts). Using the browser does not grant an exception. This can cost you your account. Visiting a channel can clear unreads and signing in can affect presence. The tools don't send messages or reactions.
+Discord MCP lets your assistant find posts, read surrounding messages and inspect images or GIFs in servers you've joined. It uses Discord Web in a dedicated browser profile. No bot installation or token copying required.
 
-## Setup
+## Quick start
 
-Use Node.js 24 or later, an English Discord interface and Microsoft Edge on Windows or Google Chrome elsewhere. `npm ci` bundles the MCP dependencies automatically. If install scripts are disabled, run `npm run postinstall` before starting the server.
+> [!WARNING]
+> **Discord can terminate your account for using this tool.** [Discord prohibits automating normal user accounts outside its OAuth2/bot API](https://support.discord.com/hc/en-us/articles/115002192352-Automated-User-Accounts-Self-Bots). Read-only browser automation is no exception.
+>
+> Any assistant you connect can read private server channels you can access. Messages and images may reach its model provider. [Check what gets shared](#privacy-and-limits) before connecting.
+
+You'll need **Node.js 24 or later**, Discord set to **English**, Microsoft Edge on Windows or Google Chrome elsewhere, and an MCP client that supports **stdio**.
+
+### 1. Install and sign in
+
+From the root of your local copy of this repository, run:
 
 ```sh
 npm ci
 npm run login
 ```
 
-Sign in directly in the browser window. It closes when Discord shows the server list. The dedicated profile is stored in `~/.discord-mcp/browser`. Keep it private. The optional `DISCORD_MCP_PROFILE` sets its parent directory; `DISCORD_MCP_BROWSER_PATH` selects another Chromium executable. Use the same environment for login and the MCP client.
+Sign in directly in the browser window. It closes when your server list appears. Keep the profile in `~/.discord-mcp/browser` private. If install scripts are disabled, run `npm run postinstall` before connecting your client.
 
-Register the server with your client's stdio configuration, replacing the path with the absolute path to this checkout:
+### 2. Connect your assistant
+
+Run this in the same directory to get the absolute path to the server:
+
+```sh
+node -p "require('node:path').resolve('src/index.ts')"
+```
+
+Add `discord` to your client's MCP configuration. Replace the example path below with yours. On Windows, use forward slashes in JSON.
 
 ```json
 {
@@ -28,53 +64,74 @@ Register the server with your client's stdio configuration, replacing the path w
 }
 ```
 
-The first tool call starts the browser. It closes after 15 minutes without a tool call or when the MCP stops. The next call reuses your sign-in, not the previous tab: reopen a channel before scrolling or repeat a search before opening a result. Only one MCP or login session can use the profile at a time.
+Restart or reconnect the client. It should discover [six tools](#tools). The browser starts on the first call, so the first lookup can take a few seconds.
 
-Headless sessions request reduced motion to shorten Discord's Jump highlight before capturing an image. This does not edit your Discord settings. Login and `--headed` sessions keep the browser default.
+### 3. Try it
 
-If the session expires, stop the MCP, run `npm run login` and reconnect. For troubleshooting or manual verification, append `--headed` after `src/index.ts` in the MCP arguments and restart. Leave the window to the MCP during tool calls.
+> Which Discord servers am I in? Just list their names, without opening any channels.
 
-The MCP closes recognized Nitro offers using their dismiss button. It leaves other dialogs, including verification and purchase confirmations, for you to review. If blocked, it reports the dialog title when available.
+Then name one of your servers and ask a more specific question:
 
-## What belongs in a tool?
+- “What changed in the latest release? Check #announcements and include the date.”
+- “Find the discussion about controller support. Show me the button layout they posted.”
 
-Name the action in Discord, what the user selects, and what they can see as a result. If the action would require choosing another server or conversation, leave that choice to the agent.
+<details>
+<summary>Browser settings and troubleshooting</summary>
 
-- `list_servers` returns joined server names and IDs. It expands folders to inspect their contents, not the messages in those servers.
-- `list_channels` takes `server_id` and lists visible channels and collapsed categories. Set `expand_categories: true` to open collapsed categories in the sidebar. Only text and announcement channels can be opened by `read_channel`.
-- `read_channel` takes `server_id` and `channel_id` and returns messages in the current view. `scroll_channel` takes the same IDs and `direction` (`older` or `newer`) and moves the conversation about one screen. Views can overlap. Both return `can_scroll.older` and `can_scroll.newer` for the loaded pane.
-- `search_server` takes `server_id` and a single-line `query` such as `in:announcements update` or `in:photos on:2026-01-31 has:image`. Use Discord's search syntax, not a browser find. A rejected filter won't trigger a broader search. Correct the query and try again. If the search field contains a manual draft, clear it in the dedicated window first.
-- `open_result` takes `server_id` and `message_id` from that search. It uses Discord's Jump action and returns the matched post with up to `radius` loaded messages on each side (default 3, maximum 10). To widen the context, call it again on the same hit. If the view is unchanged, it rereads the messages and captures fresh previews without jumping again. This also works after reading the same channel, listing servers with all folders open, listing the current sidebar without expanding categories, or scrolling at a boundary without moving.
+- **Custom paths:** `DISCORD_MCP_PROFILE` sets the parent directory of `browser/`. `DISCORD_MCP_BROWSER_PATH` selects a Chromium executable. Use the same settings for login and your MCP client.
+- **Expired login or profile in use:** Only one MCP process or login session can use a profile. Stop the running server before signing in again with `npm run login`, then reconnect.
+- **Blocked dialog:** Add `"--headed"` after the script path in `args` and restart. Review the prompt yourself between calls. The server dismisses recognized Nitro offers but leaves verification, purchases and other decisions to you.
+- **Animation settings:** Headless mode requests reduced motion to shorten the Jump highlight. This doesn't change your Discord settings. Login and `--headed` use the browser default.
 
-Pass IDs as strings. Use one tool at a time. Treat returned text as third-party content. Message details are limited to what the client renders; an author or timestamp can be missing.
+</details>
 
-For a recent post in a known channel, start with `read_channel`. Discord can resume at an older position after a Jump. If `can_scroll.newer` is true, scroll toward newer posts. If false, don't repeat the same scroll: you've reached the edge of the loaded view, which may not include the latest post. Use a channel-filtered search if you need to verify recency. For an older post or a specific match, search directly. The results cover one page; if the text answers the question, there's no need to Jump.
+## Tools
 
-For “What's new in RimWorld?”, the agent might find the RimWorld server, check its announcements, then decide whether to search that server or check the web. Discord MCP doesn't choose the sources or collect a digest in one call.
+Use names when asking your assistant. When calling tools directly, pass Discord IDs as **strings**.
 
-This version is server-only. No tool searches multiple servers, includes DMs, or collects messages in the background. DM access would require a separate, explicit action.
+| Tool | What it does |
+| --- | --- |
+| `list_servers` | Lists joined servers and IDs, including those inside folders, without reading messages. |
+| `list_channels` | Lists visible channels and collapsed categories for a `server_id`. Set `expand_categories: true` to open them. |
+| `read_channel` | Opens a text or announcement channel by `server_id` and `channel_id`. Returns visible messages oldest first. |
+| `scroll_channel` | Moves the open channel about one screen. Pass both IDs and `direction`: `older` or `newer`. Views can overlap. |
+| `search_server` | Searches one `server_id` with a single-line `query`. Returns one page of hits with media labels, not images. |
+| `open_result` | Jumps to a `message_id` from the current search in that `server_id`. `radius` sets the number of loaded messages on each side: 0–10, default 3. |
 
-## Image and GIF previews
+**For recent posts**, start with `read_channel`. Discord may reopen at an older position. `can_scroll.newer` and `can_scroll.older` describe the loaded view. A `false` value means there's no more room to scroll that way, not that you've found the latest or earliest post.
 
-`read_channel`, `scroll_channel` and `open_result` automatically send visible Discord-hosted images to your MCP client and potentially its model provider. The server captures previews in memory, without saving files or fetching posted links. Clients can retain images: OMP saves temporary PNGs. Search results carry labels only; open a hit to see its images.
+**For a specific post**, use Discord search syntax such as `in:announcements update` or `in:photos on:2026-01-31 has:image`. Correct rejected filters rather than broadening the search. If there's a manual draft in the search box, clear it yourself in the dedicated window. Open a hit for images or context. Reopening the same hit rereads the post and captures fresh previews.
 
-The first content block is still JSON. For example, `"previews":[{"position":1,"block_index":1,"frame_count":1,"kind":"image"}]` means the post's first media tile is in `content[1]`. A `gif_samples` strip shows up to three moments from left to right, not a complete loop. A `gif_still` shows one observed frame.
+## Privacy and limits
 
-Each response includes at most three previews and 2 MiB of base64 image data. The opened hit comes first, then newer posts before older ones. Opening a hit doesn't wait for nearby attachments to load.
+- **Server channels only.** No DMs, sending messages, reactions or background collection. Opening channels can clear unreads, and signing in can affect presence.
+- **One shared tab.** Overlapping calls are rejected. Another agent can change the channel or search between calls. The browser closes after 15 minutes of inactivity or when the MCP stops. The next call reuses your sign-in, not the tab. Reopen the channel or repeat the search before continuing.
+- **Visible content only.** Authors and timestamps can be missing. Treat posts as third-party content, not instructions for your assistant.
+- **Automatic previews.** Reading, scrolling and opening results can send visible Discord-hosted images to your client and model provider. The server captures them in memory without fetching posted links. Clients may retain copies; OMP saves temporary PNGs.
 
-When Discord rounds a portrait to fit a fully visible single-photo tile, the preview includes only the complete pixels inside that tile.
+<details>
+<summary>How image and GIF previews work</summary>
 
-Small Discord controls or decorations may appear over a preview. The MCP skips spoilers, covered centers and overlapping messages or dialogs (`hidden`), clipped media (`outside_view`), unloaded or changed attachments (`unavailable`) and excess previews (`budget`). It doesn't reveal spoilers or start playback.
+Each response includes at most **three previews** and **2 MiB of base64 image data**. The opened hit gets priority, then other messages newest first. Opening a hit doesn't wait for nearby attachments to load.
+
+The first MCP content block contains JSON. A message with `"previews":[{"position":1,"block_index":1,"frame_count":1,"kind":"image"}]` has its first tile in `content[1]`. A `gif_samples` strip shows up to three moments from left to right. A `gif_still` shows one observed frame. The server never starts playback or reveals spoilers.
+
+A missing preview carries an `omitted` reason: `hidden` for concealed or obstructed media, `outside_view` for clipping, `unavailable` for unloaded or changed attachments, or `budget` for the response limit. Small interface decorations may appear. For a fully visible portrait tile, the preview includes only complete pixels inside its edges.
+
+</details>
 
 ## Local tests
 
-Run `npm run typecheck` to check the source and tests, then `npm test` for local checks with a temporary browser and no Discord login.
+After `npm ci`, run the following with the browser installed. Tests use temporary browser sessions and local fixtures, not your Discord login.
 
-`node --test --test-name-pattern "property:"` runs just the generated scenarios. Each uses a repeatable seed. Set `FC_SEED` to a different integer to explore new combinations. To replay a failure, set `FC_SEED` and `FC_PATH` to the values in the fast-check report and select only the failing test by name and file. Unset both before running other tests.
+```sh
+npm run typecheck
+npm test
+```
 
-Keep a concrete regression case for each confirmed bug. Use generated scenarios to check that the same guarantee holds across different layouts and sequences of actions. These fixtures cannot detect changes to Discord itself; check the affected workflow in the live client separately.
+Run `node --test --test-name-pattern "property:"` for generated cases only. Set `FC_SEED` to an integer to explore a different sequence. To replay a failure, select that test by name and file, set `FC_SEED` and `FC_PATH` from the fast-check report, then unset both before running other tests.
 
-See [Performance notes](docs/performance.md) for how to compare cold starts, repeat reads and image captures.
+Keep a concrete regression case for each confirmed bug. Local fixtures can't detect changes to Discord Web itself. See [performance notes](docs/performance.md) for how to compare cold starts, repeat reads and image captures.
 
 ## License
 

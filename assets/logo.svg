@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none">
+  <title>Discord MCP</title>
+  <defs>
+    <linearGradient id="face" x1="16" y1="8" x2="88" y2="105" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#a9abff"/>
+      <stop offset="1" stop-color="#7379ff"/>
+    </linearGradient>
+  </defs>
+  <path fill="#54dfca" d="M106 34a20 20 0 0 1 16 20v35a20 20 0 0 1-15 19v11a3 3 0 0 1-5 2l-17-13H51l13-10h17a25 25 0 0 0 25-25Z"/>
+  <path fill="url(#face)" d="M27 9h52a20 20 0 0 1 20 20v42a20 20 0 0 1-20 20H60l-31 24a4 4 0 0 1-6-3V91A20 20 0 0 1 7 71V29A20 20 0 0 1 27 9Z"/>
+  <path stroke="#101329" stroke-width="10" stroke-linecap="round" stroke-linejoin="round" d="m31 34 16 16-16 16m28 0h16"/>
+</svg>
