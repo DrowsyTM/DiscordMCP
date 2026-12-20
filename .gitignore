@@ -1,4 +1,16 @@
-.env
-.env.*
 node_modules/
 /src/sdk.js
+
+# Local MCP settings and browser profiles
+.env
+.env.*
+/.mcp.json
+/mcp.json
+/.discord-mcp/
+/browser/
+/browser.lock
+
+# Local planning and agent workflows
+/.agents/
+/openspec/
+/BACKLOG.md
