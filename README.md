@@ -75,3 +75,7 @@ Run `npm run typecheck` to check the source and tests, then `npm test` for local
 Keep a concrete regression case for each confirmed bug. Use generated scenarios to check that the same guarantee holds across different layouts and sequences of actions. These fixtures cannot detect changes to Discord itself; check the affected workflow in the live client separately.
 
 See [Performance notes](docs/performance.md) for how to compare cold starts, repeat reads and image captures.
+
+## License
+
+[MIT](LICENSE)
