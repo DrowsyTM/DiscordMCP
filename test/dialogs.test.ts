@@ -7,6 +7,7 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { createServer } from '../src/tools.ts';
 import { openResult } from '../src/messages.ts';
 import sharp from 'sharp';
+import { fc, cases } from '../test-support/properties.ts';
 
 const serverId = '100000000000000001';
 const channelId = '200000000000000002';
@@ -204,6 +205,86 @@ test('a resolved date without the requested keyword cannot submit a broader sear
   const result = await callTool('search_server', { server_id: serverId, query: 'on:2026-12-16 release' });
   assert.equal(result.isError, true);
   assert.equal(await page.title(), 'idle');
+});
+
+const nativeQuery = fc.tuple(
+  fc.constantFrom('on:', 'during:'),
+  fc.constantFrom('has:image', 'has:link', 'pinned:true'),
+  fc.constantFrom('release', 'patch', 'version'),
+).chain(([date, filter, word]) => fc.record({
+  terms: fc.shuffledSubarray([`${date}2026-12-16`, 'in:chat', filter, word, 'notes'], { minLength: 5 }),
+  separator: fc.constantFrom(' ', '\u00a0', '  '),
+  pending: fc.integer({ min: 0, max: 2 }),
+  partial: fc.constantFrom('plain', 'answer', 'keyword'),
+  restore: fc.boolean(),
+}));
+
+for (const stalled of [false, true]) test(`property: native search ${stalled ? 'recovers from incomplete filters' : 'waits for every chip and keyword'} and preserves manual edits`, async () => {
+  await fc.assert(fc.asyncProperty(nativeQuery, async ({ terms, separator, pending, partial, restore }) => {
+    const query = terms.join(separator);
+    const filters = terms.filter(term => term.includes(':'));
+    const search = (query: string) => callTool('search_server', { server_id: serverId, query });
+    await page.setContent(sidebar.replace('<a href', '<a aria-current="page" href') + `<title></title>
+      <div role="combobox" aria-label="Search Server" aria-controls="menu" contenteditable="true" style="white-space:pre-wrap">my draft</div>
+      <button role="button" onclick="this.previousElementSibling.textContent='';document.querySelector('section').hidden=true">Clear</button>
+      <div id="menu"><div role="option">Search for</div></div>
+      <section aria-label="Search Results" hidden><header><span role="status">0 Results</span></header></section>
+      <script>{
+        const field = document.querySelector('[role=combobox]');
+        document.querySelector('[role=option]').onclick = () => {
+          document.title += JSON.stringify([field.textContent.split(/[\\u00a0 ]/),
+            [...field.querySelectorAll('.searchAnswer_test')].map(answer => answer.textContent)]);
+          document.querySelector('section').hidden = false;
+        };
+      }</script>`);
+    const box = page.locator('[role=combobox]');
+    assert.match((await search(query)).text, /unfinished search/);
+    assert.equal(await box.innerText(), 'my draft');
+    await box.fill('');
+
+    // Leave the pending answer as ordinary text so even an unresolved
+    // query can look identical to a complete one in the editor.
+    async function render(incomplete: boolean, input = query) {
+      await box.evaluate((field, { query, pendingTerm, partial, incomplete }) => {
+        field.addEventListener('input', () => {
+          if (field.textContent.replaceAll('\u00a0', ' ') !== query.replaceAll('\u00a0', ' ')) return;
+          const tokens = field.textContent.split(/[\u00a0 ]/);
+          const complete = tokens.map(term => {
+            const [operator, answer] = term.split(':');
+            return answer ? `<span class="searchFilter_test">${operator}:</span><span class="searchAnswer_test">${answer}</span>` : term;
+          });
+          const interim = [...complete];
+          const index = tokens.indexOf(pendingTerm);
+          if (!incomplete && partial === 'keyword') interim.splice(interim.indexOf('notes'), 1);
+          else if (partial === 'plain') interim[index] = pendingTerm;
+          else interim[index] = interim[index].replace('searchAnswer_test', 'unresolved');
+          field.innerHTML = interim.join('\u00a0');
+          if (!incomplete) requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(() => {
+            field.innerHTML = complete.join('\u00a0');
+          })));
+        }, { once: true });
+      }, { query: input, pendingTerm: filters[pending], partial, incomplete });
+    }
+    if (stalled) {
+      const original = query.replace('notes', 'draft');
+      await render(true, original);
+      const rejected = await search(original);
+      assert.equal(rejected.isError, true);
+      assert.match(rejected.text, /did not resolve/);
+      assert.equal(await page.title(), '');
+      assert.equal(await box.innerText(), '');
+    }
+    await render(false);
+    const result = await search(query);
+    assert.equal(result.isError, undefined, result.text);
+    const submitted = JSON.stringify([query.split(/[\u00a0 ]/), filters.map(term => term.split(':')[1])]);
+    assert.equal(await page.title(), submitted);
+    await box.fill('my edit');
+    if (restore) await box.fill(query);
+    assert.match((await search('other')).text, /unfinished search/);
+    assert.equal((await box.textContent())?.replaceAll('\u00a0', ' '), restore ? query.replaceAll('\u00a0', ' ') : 'my edit');
+    assert.equal(await page.title(), submitted);
+  }), cases(stalled ? 3 : 8));
 });
 
 test('a search with a nonbreaking separator can be replaced after switching channels in the same server', async () => {

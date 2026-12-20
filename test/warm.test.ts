@@ -7,6 +7,7 @@ import sharp from 'sharp';
 import { createServer } from '../src/tools.ts';
 import { readChannel } from '../src/messages.ts';
 import { withDialogs } from '../src/dialogs.ts';
+import { fc, cases } from '../test-support/properties.ts';
 
 const client = new Client({ name: 'warm-test', version: '1' });
 const channel = { server_id: '111', channel_id: '222' };
@@ -49,8 +50,9 @@ after(async () => {
   await browser?.close();
 });
 
-async function read(html: string) {
+async function read(html: string, scrollTop = 0) {
   await page.setContent(html);
+  if (scrollTop) await page.locator('main [role=group]').evaluate((pane, y) => { pane.scrollTop = y; }, scrollTop);
   const result = await client.callTool({ name: 'read_channel', arguments: channel });
   assert.ok(!('toolResult' in result));
   const first = result.content[0];
@@ -73,6 +75,45 @@ test('selected and newly opened channels yield the same ordered, grouped message
   </script>`);
   assert.deepEqual(switched, current);
   await assert.rejects(readChannel(page, channel, AbortSignal.abort()), { name: 'AbortError' });
+});
+
+test('property: warm and ordinary reads agree with the visible rows and loaded edges', async () => {
+  const row = fc.record({ grouped: fc.boolean(), hidden: fc.boolean(), height: fc.integer({ min: 24, max: 60 }) });
+  const side = fc.array(row, { maxLength: 5 });
+  await fc.assert(fc.asyncProperty(side, row, side, fc.integer({ min: 40, max: 180 }), fc.nat(39),
+    async (above, focus, below, height, inset) => {
+      // Position a visible row inside the pane, including partial rows at either edge.
+      const rows = [...above, { ...focus, hidden: false }, ...below];
+      const extent = rows.reduce((sum, item) => sum + item.height, 0);
+      const bottom = Math.max(0, extent - height);
+      const top = Math.min(bottom, Math.max(0, above.reduce((sum, item) => sum + item.height, 0) - inset));
+      const messages = [];
+      let author = 0;
+      let y = 0;
+      let markup = '';
+      for (const [i, item] of rows.entries()) {
+        if (!item.grouped) author = i;
+        const content = `post ${i}`;
+        const name = `user ${author}`;
+        if (!item.hidden && y < top + height && y + item.height > top) {
+          messages.push({ id: String(i), author: name, content, timestamp: null });
+        }
+        markup += `<li id="chat-messages-222-${i}" style="height:${item.height}px;opacity:${item.hidden ? 0 : 1}">
+          <div role="article" aria-labelledby="message-username-${author}">
+            ${author === i ? `<span id="message-username-${i}">${name}</span>` : ''}
+            <span id="message-content-${i}">${content}</span>
+          </div></li>`;
+        y += item.height;
+      }
+      const html = view.replace(/<li .*<\/ol>/s, `${markup}</ol>`) +
+        `<style>ol{margin:0}main [role=group]{height:${height}px;overflow:auto}</style>`;
+      const warm = await read(html, top);
+      assert.equal(warm.error, undefined, warm.text);
+      const snapshot = { ...channel, can_scroll: { older: top > 0, newer: bottom - top > 1 }, messages };
+      assert.deepEqual(JSON.parse(warm.text), snapshot);
+      const ordinary = await readChannel(page, channel, new AbortController().signal);
+      assert.deepEqual(ordinary, { ...snapshot, images: warm.images });
+    }), cases(32));
 });
 
 test('selected posts still include an inline preview and its message reference', async () => {
@@ -196,6 +237,84 @@ test('scrolling away from a boundary returns the newly visible rows, not the old
 const moving = view.replace('</ol>', '<li id="chat-messages-222-9">Third</li></ol>') +
   '<style>[role=group]{height:100px;overflow:auto}ol{margin:0}li{height:100px}</style>';
 const newer = () => client.callTool({ name: 'scroll_channel', arguments: { ...channel, direction: 'newer' } });
+
+test('property: reopening a hit after edits and navigation returns current text, context and pixels', async () => {
+  const step = fc.record({
+    action: fc.constantFrom('stay', 'remount', 'scroll', 'scroll back'),
+    photo: fc.constantFrom('none', 'red', 'cyan'),
+    radius: fc.integer({ min: 0, max: 1 }),
+  });
+  const server_id = channel.server_id;
+  async function checkHit(content: string, photo: string, radius: number) {
+    const result = await client.callTool({ name: 'open_result', arguments: { server_id, message_id: '8', radius } });
+    assert.ok(!('toolResult' in result) && result.content[0].type === 'text');
+    assert.equal(result.isError, undefined, result.content[0].text);
+    const hit = { ...expected.messages[1], content };
+    const post = photo === 'none' ? hit : {
+      ...hit, media: [photo], previews: [{ position: 1, kind: 'image', block_index: 1, frame_count: 1 }],
+    };
+    const neighbors = [expected.messages[0], post, { id: '9', author: null, timestamp: null, content: 'Third' }];
+    assert.deepEqual(JSON.parse(result.content[0].text), { ...channel, messages: radius ? neighbors : [post] });
+    assert.equal(result.content.length, photo === 'none' ? 1 : 2);
+    if (photo !== 'none') {
+      const image = result.content[1];
+      assert.equal(image.type, 'image');
+      const rgb = await sharp(Buffer.from(image.data, 'base64')).removeAlpha().raw().toBuffer();
+      assert.deepEqual([...rgb.subarray(0, 3)], photo === 'red' ? [255, 0, 0] : [0, 255, 255]);
+    }
+  }
+  await fc.assert(fc.asyncProperty(fc.array(step, { minLength: 2, maxLength: 4 }), async steps => {
+    await page.setContent(moving + `
+      <div role="combobox" aria-label="Search Server" aria-controls="menu" contenteditable="true"></div>
+      <div id="menu"><div role="option" onclick="document.querySelector('section').hidden=false">Search for Second</div></div>
+      <section aria-label="Search Results" hidden><header>1 Result</header>
+        <ul id="search-results" role="group"><li role="listitem">
+          <div role="button" onclick="document.querySelector('main [role=group]').scrollTop=100">
+            <div role="article" id="search-result-8">Second</div>
+          </div></li></ul>
+      </section>`);
+    const search = await client.callTool({ name: 'search_server', arguments: { server_id, query: 'Second' } });
+    assert.ok(!('toolResult' in search) && search.content[0].type === 'text');
+    assert.equal(search.isError, undefined, search.content[0].text);
+    await checkHit('Second', 'none', 0);
+    for (const [i, { action, photo, radius }] of steps.entries()) {
+      if (action.startsWith('scroll')) {
+        const advanced = await newer();
+        assert.ok(!('toolResult' in advanced) && !advanced.isError);
+      }
+      const content = `revision ${i}`;
+      await page.evaluate(async ({ action, content, photo }) => {
+        const row = document.querySelector('#chat-messages-222-8')!;
+        if (action === 'remount') row.replaceWith(row.cloneNode(true));
+        document.querySelector('#message-content-8')!.textContent = content;
+        const gallery = document.querySelector('#message-accessories-8')!;
+        gallery.replaceChildren();
+        if (photo !== 'none') {
+          const wrapper = document.createElement('div');
+          wrapper.className = 'imageWrapper_test';
+          const image = new Image();
+          image.alt = photo;
+          if (photo === 'cyan') image.style.filter = 'invert(1)';
+          image.src = 'https://media.discordapp.net/attachments/222/8/photo.png';
+          wrapper.append(image);
+          gallery.append(wrapper);
+          await image.decode();
+        }
+        if (action === 'scroll back') document.querySelector('main [role=group]')!.scrollTop = 100;
+      }, { action, content, photo });
+      await checkHit(content, photo, radius);
+    }
+  }), {
+    ...cases(8),
+    // Always exercise a changed photo at the same scroll position, then a
+    // replacement row without the photo. The remaining histories are generated.
+    examples: [[[
+      { action: 'stay', photo: 'red', radius: 0 },
+      { action: 'scroll back', photo: 'cyan', radius: 1 },
+      { action: 'remount', photo: 'none', radius: 0 },
+    ]]],
+  });
+});
 
 test('the current view excludes invisible rows on both snapshot and ordinary reads', async () => {
   const rows = ['opacity:0', 'visibility:hidden', 'height:0;overflow:hidden', 'position:absolute;left:-2000px']

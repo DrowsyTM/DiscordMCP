@@ -8,6 +8,7 @@ import { chromium, type Browser, type Page, type PageScreenshotOptions } from 'p
 import sharp, { type OutputInfo, type Sharp } from 'sharp';
 import { z } from 'zod';
 import { createServer } from '../src/tools.ts';
+import { fc, cases } from '../test-support/properties.ts';
 
 const client = new Client({ name: 'media-test', version: '1' });
 const channel = { server_id: '111', channel_id: '222' };
@@ -23,6 +24,11 @@ let browser: Browser;
 let page: Page;
 const requests: string[] = [];
 
+const colors = {
+  red: [255, 0, 0], lime: [0, 255, 0], blue: [0, 0, 255],
+  yellow: [255, 255, 0], cyan: [0, 255, 255], black: [0, 0, 0],
+};
+
 // VP8/WebM served at a GIF player's .mp4 URL. Like the animated GIF below,
 // this is twelve 16x16 gray frames at 10 fps, increasing by 20 each frame.
 const movie = Buffer.from('GkXfo59ChoEBQveBAULygQRC84EIQoKEd2VibUKHgQJChYECGFOAZwH/////////EU2bdKtNu4tTq4QVSalmU6yBoU27i1OrhBZUrmtTrIHLTbuMU6uEElTDZ1OsggEY7AEAAAAAAABoAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAVSalmpSrXsYMPQkBNgIxMYXZmNjEuNy4xMDBXQYxMYXZmNjEuNy4xMDAWVK5ryK4BAAAAAAAAP9eBAXPFiJTbJV7JWcWunIEAIrWcg3VuZIiBAIaFVl9WUDiDgQEj44OEBfXhAOCQsIEQuoEQmoECVbCEVbmBARJUw2fXc3OfY8CAZ8iZRaOHRU5DT0RFUkSHjExhdmY2MS43LjEwMHNzsmPAi2PFiJTbJV7JWcWuZ8ihRaOHRU5DT0RFUkSHlExhdmM2MS4xOS4xMDEgbGlidnB4H0O2dUEs54EAo6OBAACAEAIAnQEqEAAQAABHCIWFiIWEiAICAAwNYAD+/6tQgKOYgQBkALEBAAUQrAAYADAoL/QAIAD+2xAAo5iBAMgAsQEABRCsABgAMCgv9AAgAP7bEACjmIEBLACxAQAFEKwAGAAwKC/0ACAA/t0QAKOYgQGQALEBAAUQrAAYADAoL/QAIAD+2xAAo5iBAfQAsQEABRCsABgAMCgv9AAgAP7bEACjmIECWACxAQAFEKwAGAAwKC/0ACAA/tsQAKOYgQK8ALEBAAUQEBRgAMCgv9AAEAD+8WkAo5iBAyAAsQEABRCsABgAMCgv9AAgAP7bEACjmIEDhACxAQAFEKwAGAAwKC/0ACAA/t0QAKOYgQPoALEBAAUQrAAYADAoL/QAIAD+2xAAH0O2dZ7nggRMo5iBAAAAsQEABRCsABgAMCgv9AAgAP7bEAA=', 'base64');
@@ -37,7 +43,7 @@ before(async () => {
   const gif = await sharp(frames, { raw: { width: 16, height: 192, pageHeight: 16, channels: 3 } })
     .gif({ delay: 100, loop: 0 }).toBuffer();
   const png: Record<string, Buffer> = {};
-  for (const color of ['red', 'blue', 'lime']) {
+  for (const color of Object.keys(colors)) {
     png[`${color}.png`] = await sharp({ create: { width: 16, height: 16, channels: 3, background: color } }).png().toBuffer();
   }
   png['portrait.png'] = await sharp({ create: { width: 287, height: 384, channels: 3, background: 'blue' } }).png().toBuffer();
@@ -475,6 +481,43 @@ test('a crowded gallery spends the cap newest first, in attachment order', async
   for (const earlier of messages.slice(0, 2)) assert.deepEqual(earlier.previews, [{ position: 1, omitted: 'budget' }]);
   assert.deepEqual(messages[2].previews, [still(1, 1), still(2, 2), still(3, 3)]);
   assert.deepEqual([...images.values()].map(({ data }) => [...data.subarray(0, 3)]), [[255, 0, 0], [0, 0, 255], [0, 255, 0]]);
+});
+
+test('property: gallery omissions and the cap preserve each photo’s message, position and pixels', async () => {
+  const palette = Object.keys(colors) as (keyof typeof colors)[];
+  await fc.assert(fc.asyncProperty(
+    fc.shuffledSubarray(palette, { minLength: palette.length }),
+    fc.shuffledSubarray(['hidden', 'outside_view', 'visible', 'visible'], { minLength: 4 }),
+    fc.integer({ min: 1, max: 3 }),
+    async (order, states, split) => {
+      // In newest-first priority order, the final two photos straddle the cap.
+      const photos = order.map((color, i) => {
+        const image = tile(palette.indexOf(color) + 1, `${color}.png`);
+        const state = states[i] ?? 'visible';
+        const html = state === 'hidden' ? `<div style="display:inline-block" class="spoilerHidden_test">${image}</div>`
+          : state === 'outside_view' ? `<div style="display:inline-block;width:40px;overflow:hidden">${image}</div>`
+          : image;
+        return { color, state, html };
+      });
+      const galleries = [photos.slice(split), photos.slice(0, split)];
+      await show(galleries.map((gallery, i) => row(10 + i, gallery.map(p => p.html).join(''))).join(''));
+      const { messages, images } = await read(3);
+      const winners = photos.filter(p => p.state === 'visible').slice(0, 3);
+      assert.deepEqual(messages.map(m => m.id), ['10', '11']);
+      for (const [i, gallery] of galleries.entries()) {
+        assert.deepEqual(messages[i].previews, gallery.map((photo, j) => {
+          const position = j + 1;
+          if (photo.state !== 'visible') return { position, omitted: photo.state };
+          const block = winners.indexOf(photo) + 1;
+          return block ? still(position, block) : { position, omitted: 'budget' };
+        }));
+      }
+      for (const [i, { color }] of winners.entries()) {
+        const pixels = Buffer.alloc(48 * 48 * 3, Buffer.from(colors[color]));
+        assert.ok(images.get(i + 1)?.data.equals(pixels), `block ${i + 1} should be ${color}`);
+      }
+    },
+  ), cases(8));
 });
 
 test('oversized visible images are reduced without changing aspect ratio', async () => {

@@ -66,4 +66,10 @@ When Discord rounds a portrait to fit a fully visible single-photo tile, the pre
 
 Small Discord controls or decorations may appear over a preview. The MCP skips spoilers, covered centers and overlapping messages or dialogs (`hidden`), clipped media (`outside_view`), unloaded or changed attachments (`unavailable`) and excess previews (`budget`). It doesn't reveal spoilers or start playback.
 
+## Local tests
+
 Run `npm run typecheck` to check the source and tests, then `npm test` for local checks with a temporary browser and no Discord login.
+
+`node --test --test-name-pattern "property:"` runs just the generated scenarios. Each uses a repeatable seed. Set `FC_SEED` to a different integer to explore new combinations. To replay a failure, set `FC_SEED` and `FC_PATH` to the values in the fast-check report and select only the failing test by name and file. Unset both before running other tests.
+
+Keep a concrete regression case for each confirmed bug. Use generated scenarios to check that the same guarantee holds across different layouts and sequences of actions. These fixtures cannot detect changes to Discord itself; check the affected workflow in the live client separately.

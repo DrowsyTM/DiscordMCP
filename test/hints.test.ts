@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { after, before, test, type TestContext } from 'node:test';
 import { chromium, type Browser } from 'playwright-core';
 import { listChannels, listServers, readServerSnapshot } from '../src/navigation.ts';
+import { cases, fc } from '../test-support/properties.ts';
 
 let browser: Browser;
 
@@ -21,9 +22,9 @@ async function sidebar(t: TestContext) {
   return page;
 }
 
-function rail(first: string, last: string) {
+function rail(...ids: string[]) {
   return `<div role="tree" data-list-id="guildsnav">
-    ${[first, last].map((id, i) => `
+    ${ids.map((id, i) => `
       <button role="treeitem" aria-expanded="false" aria-owns="folder-items-${i}" onclick="
         const group = this.nextElementSibling;
         this.ariaExpanded = String(!group.childElementCount);
@@ -61,6 +62,88 @@ test('a listed server opens only its folder; a moved server is selected by live 
   await listChannels(page, { server_id: '2' }, signal);
   assert.equal(await page.locator('#channels a').getAttribute('href'), '/channels/2/10');
   assert.equal(await page.locator('[aria-expanded="true"]').getAttribute('aria-owns'), 'folder-items-0');
+});
+
+test('property: stale folder hints select only the live server and restore unrelated folders', async t => {
+  const page = await sidebar(t);
+  const scenario = fc.uniqueArray(fc.integer({ min: 1, max: 999 }), { minLength: 2, maxLength: 5 })
+    .chain(ids => fc.record({
+      ids: fc.constant(ids.map(String)),
+      swap: fc.shuffledSubarray(ids.map((_, i) => i), { minLength: 2, maxLength: 2 }),
+      open: fc.array(fc.boolean(), { minLength: ids.length, maxLength: ids.length }),
+      action: fc.constantFrom('move', 'remove', 'cancel'),
+    }));
+
+  await fc.assert(fc.asyncProperty(scenario, async ({ ids, swap: [from, to], open, action }) => {
+    await page.setContent(rail(...ids));
+    assert.deepEqual((await listServers(page)).map(server => server.id), ids);
+
+    const target = ids[from];
+    const live = [...ids];
+    live[from] = ids[to];
+    live[to] = action === 'remove' ? '1000' : target;
+    await page.mouse.move(0, 0);
+    await page.setContent(rail(...live));
+    await page.evaluate(({ open, action }) => {
+      document.querySelectorAll('button').forEach((button, i) => {
+        if (open[i]) button.click();
+      });
+      const tree = document.querySelector<HTMLElement>('[role=tree]')!;
+      tree.dataset.clicks = '';
+      tree.addEventListener('click', event => {
+        const item = event.target as Element;
+        if (item.matches('[aria-selected]')) tree.dataset.clicks += `/${item.textContent}`;
+      });
+      if (action === 'cancel') {
+        tree.addEventListener('pointerover', function block(event) {
+          if ((event.target as Element).matches('[aria-selected]')) {
+            tree.removeEventListener('pointerover', block);
+            tree.insertAdjacentHTML('afterend', '<div id="cover" style="position:fixed;inset:0"></div>');
+          }
+        });
+      }
+    }, { open, action });
+
+    const checkRail = async (selected?: string) => {
+      assert.deepEqual(await page.evaluate(() => ({
+        open: [...document.querySelectorAll('button')].map(button => button.ariaExpanded === 'true'),
+        clicks: document.querySelector<HTMLElement>('[role=tree]')!.dataset.clicks,
+        links: [...document.querySelectorAll('#channels a')].map(a => a.getAttribute('href')),
+      })), {
+        open: open.map((wasOpen, i) => wasOpen || live[i] === selected),
+        clicks: selected ? `/${selected}` : '',
+        links: selected ? [`/channels/${selected}/10`] : [],
+      });
+    };
+    if (action === 'cancel') {
+      const controller = new AbortController();
+      const pending = listChannels(page, { server_id: target }, controller.signal);
+      const cover = page.locator('#cover');
+      await cover.waitFor();
+      controller.abort();
+      await assert.rejects(pending, { name: 'AbortError' });
+      await cover.evaluate(node => node.remove());
+      await checkRail();
+    } else if (action === 'remove') {
+      await assert.rejects(listChannels(page, { server_id: target }, signal),
+        new RegExp(`Server ${target} is not in the joined server list`));
+      await checkRail();
+    }
+
+    const selected = action === 'move' ? target : live[from];
+    const result = await listChannels(page, { server_id: selected }, signal);
+    assert.equal(result.server_id, selected);
+    assert.deepEqual(result.channels.map(c => [c.id, c.name]), [['10', 'general']]);
+    await checkRail(selected);
+  }), {
+    ...cases(10),
+    examples: [
+      [{ ids: ['1', '10', '11'], swap: [0, 2], open: [false, true, false], action: 'cancel' }],
+      [{ ids: ['11', '1'], swap: [1, 0], open: [true, false], action: 'cancel' }],
+      [{ ids: ['1', '10'], swap: [0, 1], open: [false, false], action: 'move' }],
+      [{ ids: ['1', '10'], swap: [1, 0], open: [true, false], action: 'remove' }],
+    ],
+  });
 });
 
 test('a fully mounted snapshot keeps rail order and hints when the folders later close', async t => {
