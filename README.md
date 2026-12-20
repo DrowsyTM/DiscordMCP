@@ -15,7 +15,7 @@
 <p align="center">
   <picture>
     <source media="(prefers-reduced-motion: reduce)" srcset="assets/demo-still.webp">
-    <img src="assets/demo.webp" width="888" alt="An assistant searches Harbor Club for the night ferry, opens the announcement and reads the timetable image: Pier 4 at 21:30.">
+    <img src="assets/demo.webp" width="800" alt="You ask when and where the night ferry leaves. The agent calls list_servers to find Harbor Club, search_server to find the announcement, then open_result to read the attached timetable. It replies: Pier 4 at 21:30.">
   </picture>
   <br>
   <em>Real MCP calls replayed with fictional messages.</em>
