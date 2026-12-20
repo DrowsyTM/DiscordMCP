@@ -21,7 +21,11 @@
   <em>Real MCP calls replayed with fictional messages.</em>
 </p>
 
-Discord MCP lets your assistant find posts, read surrounding messages and inspect images or GIFs in servers you've joined. It uses Discord Web in a dedicated browser profile. No bot installation or token copying required.
+Discord MCP lets your assistant search conversations, read messages and inspect shared media in servers you've joined.
+
+It's designed for **personal, on-demand use**, not bulk collection, continuous monitoring or large-scale automation. It operates through Discord's web interface using your signed-in browser session, without making direct calls to Discord's API or requiring a bot installation.
+
+All tools share a single browser tab and handle one request at a time.
 
 ## Quick start
 
