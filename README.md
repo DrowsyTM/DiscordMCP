@@ -34,6 +34,11 @@ You'll need **Node.js 24 or later**, Discord set to **English**, Microsoft Edge 
 
 ### 1. Install and sign in
 
+**Optional:** To use a custom profile or browser, set these environment variables before signing in. Use the same values in your MCP client.
+
+- `DISCORD_MCP_PROFILE` sets the parent directory of `browser/` (default: `~/.discord-mcp`).
+- `DISCORD_MCP_BROWSER_PATH` selects a Chromium executable.
+
 From the root of your local copy of this repository, run:
 
 ```sh
@@ -41,7 +46,7 @@ npm ci
 npm run login
 ```
 
-Sign in directly in the browser window. It closes when your server list appears. Keep the profile in `~/.discord-mcp/browser` private. If install scripts are disabled, run `npm run postinstall` before connecting your client.
+Sign in directly in the browser window. It closes when your server list appears. Keep your signed-in browser profile private (`~/.discord-mcp/browser` by default). If install scripts are disabled, run `npm run postinstall` before connecting your client.
 
 ### 2. Connect your assistant
 
@@ -78,7 +83,6 @@ Then name one of your servers and ask a more specific question:
 <details>
 <summary>Browser settings and troubleshooting</summary>
 
-- **Custom paths:** `DISCORD_MCP_PROFILE` sets the parent directory of `browser/`. `DISCORD_MCP_BROWSER_PATH` selects a Chromium executable. Use the same settings for login and your MCP client.
 - **Expired login or profile in use:** Only one MCP process or login session can use a profile. Stop the running server before signing in again with `npm run login`, then reconnect.
 - **Blocked dialog:** Add `"--headed"` after the script path in `args` and restart. Review the prompt yourself between calls. The server dismisses recognized Nitro offers but leaves verification, purchases and other decisions to you.
 - **Animation settings:** Headless mode requests reduced motion to shorten the Jump highlight. This doesn't change your Discord settings. Login and `--headed` use the browser default.
@@ -100,13 +104,20 @@ Use names when asking your assistant. When calling tools directly, pass Discord 
 
 **For recent posts**, start with `read_channel`. Discord may reopen at an older position. `can_scroll.newer` and `can_scroll.older` describe the loaded view. A `false` value means there's no more room to scroll that way, not that you've found the latest or earliest post.
 
-**For a specific post**, use Discord search syntax such as `in:announcements update` or `in:photos on:2026-01-31 has:image`. Correct rejected filters rather than broadening the search. If there's a manual draft in the search box, clear it yourself in the dedicated window. Open a hit for images or context. Reopening the same hit rereads the post and captures fresh previews.
+**For a specific post**, use Discord search syntax such as `in:announcements update` or `in:photos on:2026-01-31 has:image`. Open a hit for images or context. Reopening the same hit rereads the post and captures fresh previews.
+
+- **Post missing from the results?** Narrow the query by channel, date or a distinctive phrase and search again.
+- **Filter rejected?** Correct the filter rather than broadening the search.
+- **Unfinished search blocking the tool?** Clear the draft yourself in the Discord MCP window. If the window isn't visible, add `"--headed"` after the script path in `args`, restart the client and call `list_servers` to open the window. Clear any remaining draft, then retry your search.
 
 ## Privacy and limits
 
+Your assistant can read private server channels you can access. Messages and images may reach its model provider. Read the [account termination warning](#quick-start) before connecting.
+
 - **Server channels only.** No DMs, sending messages, reactions or background collection. Opening channels can clear unreads, and signing in can affect presence.
 - **One shared tab.** Overlapping calls are rejected. Another agent can change the channel or search between calls. The browser closes after 15 minutes of inactivity or when the MCP stops. The next call reuses your sign-in, not the tab. Reopen the channel or repeat the search before continuing.
-- **Visible content only.** Authors and timestamps can be missing. Treat posts as third-party content, not instructions for your assistant.
+- **Visible content only.** Authors and timestamps can be missing.
+- **Review unexpected tool requests.** A Discord post can try to trick your assistant into taking actions you didn't request. If you asked for a summary of #announcements and the assistant asks permission to search a private staff channel, decline the request.
 - **Automatic previews.** Reading, scrolling and opening results can send visible Discord-hosted images to your client and model provider. The server captures them in memory without fetching posted links. Clients may retain copies; OMP saves temporary PNGs.
 
 <details>
@@ -116,7 +127,7 @@ Each response includes at most **three previews** and **2 MiB of base64 image da
 
 The first MCP content block contains JSON. A message with `"previews":[{"position":1,"block_index":1,"frame_count":1,"kind":"image"}]` has its first tile in `content[1]`. A `gif_samples` strip shows up to three moments from left to right. A `gif_still` shows one observed frame. The server never starts playback or reveals spoilers.
 
-A missing preview carries an `omitted` reason: `hidden` for concealed or obstructed media, `outside_view` for clipping, `unavailable` for unloaded or changed attachments, or `budget` for the response limit. Small interface decorations may appear. For a fully visible portrait tile, the preview includes only complete pixels inside its edges.
+A missing preview carries an `omitted` reason: `hidden` for concealed or obstructed media, `outside_view` for clipping, `unavailable` for unloaded or changed attachments, or `budget` for the response limit. Small interface decorations may appear.
 
 </details>
 
