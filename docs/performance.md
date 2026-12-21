@@ -1,10 +1,22 @@
 # Where a Discord lookup spends its time
 
-A warm browser saves most of the startup cost. It doesn't make a fresh photo appear sooner. If a search result already answers a question, use its text. Open the result when the image or surrounding messages matter.
+In the [five-call lookup](#cold-start-versus-repeat-lookup), the mean time fell from 11.78 s with a fresh browser and a signed-in profile to 3.51 s with the channel already open. Opening the photo still took about 2.3 s either way.
+
+If the search result already answers your question, use its text. Open the result when you need the image or surrounding messages.
+
+## Individual tool calls
+
+The [tool table](../README.md#tools) reports rounded medians from five cycles on December 19, 2026. Each cycle used the same signed-in tab with all server folders open on Windows, Node 24.24 and Edge 159. The clock ran from the SDK request until the client received the complete response over stdio. These measurements predate the switch to Patchright and the 1920×1080 default.
+
+The starting view matters. Listing channels on the selected server didn't require switching servers. The scroll moved the pane rather than stopping at the bottom. Widening a photo result captured it again without another Jump. These are separate calls, not estimates of how long an assistant takes to answer.
 
 ## Cold start versus repeat lookup
 
-The same five calls listed servers, listed channels, read a channel, searched the server and opened one photo with `radius: 0`. These are mean elapsed times for three runs per starting state, measured in December 2026 on Windows with Node 24.24 and headless Edge 159. They describe one workload, not a latency guarantee.
+In a separate comparison, each cold and warm run used five calls: list servers, list channels, read a channel, search the server and open one photo with `radius: 0`.
+
+For this workload, the table shows mean times from three runs per starting state in December 2026 on Windows with Node 24.24 and headless Edge 159.
+
+Cold runs started at SDK connection with a signed-in profile. Warm runs started at `list_servers` in the same tab, back at the bottom of the channel with the search panel open. Timing ended at the full stdio response, excluding model time, resets and shutdown.
 
 | Phase | Cold | Warm |
 | --- | ---: | ---: |
@@ -15,11 +27,11 @@ The same five calls listed servers, listed channels, read a channel, searched th
 | Open the photo | 2,260 ms | 2,275 ms |
 | **Total** | **11.78 s** | **3.51 s** |
 
-Cold runs started at SDK connection with a signed-in profile. Warm runs started at `list_servers` in the same tab, back at the bottom of the channel with the search panel open. Timing ended at the full stdio response, excluding model time, resets and shutdown. The final photo matched within one RGB level. Some intermediate image labels changed with the panel open.
+The final photo matched within one RGB level. Some intermediate image labels changed with the panel open.
 
 ## Why wait for the photo?
 
-Discord highlights the destination of a Jump. In a separate comparison, switching between two results produced a screenshot in 449 ms that differed from the settled image by up to 55 RGB levels. Waiting for the active highlight took 2,264 ms and matched the settled image exactly. A faster reply with tinted pixels is a failed read.
+Discord briefly highlights the message you jump to. When we switched between two results, the screenshot taken after 449 ms still showed the tint. Its pixels differed from the settled image by up to 55 RGB levels. Waiting for the highlight to fade brought the total time to 2,264 ms, but the screenshot matched the settled image exactly.
 
 Reopening the same hit is different. If the position still matches, the server can read the current text and capture fresh pixels without another Jump. It doesn't reuse the earlier screenshot.
 

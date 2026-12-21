@@ -1,8 +1,8 @@
 <p align="center">
   <img src="assets/logo.svg" width="88" height="88" alt="">
 </p>
-<h1 align="center">Discord MCP</h1>
-<p align="center">Read and search Discord from your AI assistant.</p>
+<h1 align="center">Discord MCP — Proof of Concept</h1>
+<p align="center">How an AI assistant can search Discord, read messages and inspect shared media through the web interface.</p>
 <p align="center">
   <img src="https://img.shields.io/badge/Node.js-24%2B-559b70" alt="Node.js 24+">
   <img src="https://img.shields.io/badge/MCP-stdio-6967d6" alt="MCP over stdio">
@@ -11,6 +11,15 @@
 <p align="center">
   <a href="#quick-start">Quick start</a> · <a href="#tools">Tools</a> · <a href="#privacy-and-limits">Privacy</a> · <a href="#local-tests">Development</a>
 </p>
+
+<a name="account-risk"></a>
+
+> [!WARNING]
+> **Discord can terminate your account for using this tool.** [Discord prohibits automating normal user accounts outside its OAuth2/bot API](https://support.discord.com/hc/en-us/articles/115002192352-Automated-User-Accounts-Self-Bots), even for read-only tasks.
+>
+> The tools worked in live tests, but we don’t know whether Discord detected the activity or will take action against accounts that use them.
+
+This is a technical demonstration, not a recommendation for everyday use. Development and live testing are paused. Future maintenance is not guaranteed.
 
 <p align="center">
   <picture>
@@ -21,20 +30,16 @@
   <em>Real MCP calls replayed with fictional messages.</em>
 </p>
 
-Discord MCP lets your assistant search conversations, read messages and inspect shared media in servers you've joined.
-
-It's designed for **personal, on-demand use**, not bulk collection, continuous monitoring or large-scale automation. It operates through Discord's web interface using your signed-in browser session, without making direct calls to Discord's API or requiring a bot installation.
-
-All tools share a single browser tab and handle one request at a time.
+Discord MCP uses your signed-in browser session rather than a bot account. All six tools share one tab and handle one request at a time.
 
 ## Quick start
 
 > [!WARNING]
-> **Discord can terminate your account for using this tool.** [Discord prohibits automating normal user accounts outside its OAuth2/bot API](https://support.discord.com/hc/en-us/articles/115002192352-Automated-User-Accounts-Self-Bots). Read-only browser automation is no exception.
->
-> Any assistant you connect can read private server channels you can access. Messages and images may reach its model provider. [Check what gets shared](#privacy-and-limits) before connecting.
+> **[Automating your account can lead to termination.](#account-risk)** Any assistant you connect can read private server channels you can access. Messages and images may reach its model provider. [Check what gets shared](#privacy-and-limits) before connecting.
 
-You'll need **Node.js 24 or later**, Discord set to **English**, Microsoft Edge on Windows or Google Chrome elsewhere, and an MCP client that supports **stdio**.
+To try the project without signing in, [run the local tests](#local-tests).
+
+To connect to Discord, you'll need **Node.js 24 or later**, Discord set to **English**, Microsoft Edge on Windows or Google Chrome elsewhere, and an MCP client that supports **stdio**.
 
 ### 1. Install and sign in
 
@@ -90,7 +95,7 @@ Then name one of your servers and ask a more specific question:
 <summary>Browser settings and troubleshooting</summary>
 
 - **Expired login or profile in use:** Only one MCP process or login session can use a profile. Stop the running server before signing in again with `npm run login`, then reconnect.
-- **Blocked dialog:** Add `"--headed"` after the script path in `args` and restart. Review the prompt yourself between calls. The server dismisses recognized Nitro offers but leaves verification, purchases and other decisions to you.
+- **Blocked dialog:** Add `"--headed"` after the script path in `args`, restart the client and call `list_servers` to open the browser. Review any prompt yourself between calls. The server dismisses recognized Nitro offers but leaves verification, purchases and other decisions to you.
 - **Windows virtual desktop:** In Windows PowerShell, run `Install-Module VirtualDesktop -RequiredVersion 1.5.11 -Scope CurrentUser` once. Add `"--virtual-desktop"` after the script path in `args` and reconnect. Each launch opens a visible browser and moves it to the second desktop, creating that desktop if needed. The window can appear briefly before moving. Use **Win+Tab** to reach it. The desktop remains after the browser closes. Login stays on your current desktop.
 - **Animation settings:** Headless mode requests reduced motion to shorten the Jump highlight. This doesn't change your Discord settings. Login, `--headed` and `--virtual-desktop` use the browser default.
 
@@ -100,14 +105,16 @@ Then name one of your servers and ask a more specific question:
 
 Use names when asking your assistant. When calling tools directly, pass Discord IDs as **strings**.
 
-| Tool | What it does |
-| --- | --- |
-| `list_servers` | Lists joined servers and IDs, including those inside folders, without reading messages. |
-| `list_channels` | Lists visible channels and collapsed categories for a `server_id`. Set `expand_categories: true` to open them. |
-| `read_channel` | Opens a text or announcement channel by `server_id` and `channel_id`. Returns visible messages oldest first. |
-| `scroll_channel` | Moves the open channel about one screen. Pass both IDs and `direction`: `older` or `newer`. Views can overlap. |
-| `search_server` | Searches one `server_id` with a single-line `query`. Returns one page of hits with media labels, not images. |
-| `open_result` | Jumps to a `message_id` from the current search in that `server_id`. `radius` sets the number of loaded messages on each side: 0–10, default 3. |
+These are **median response times** from five runs per case in one signed-in Edge tab, before the switch to Patchright. They include image transfer but exclude browser startup and model time. [Measurement details and cold starts](docs/performance.md#individual-tool-calls).
+
+| Tool | What it does | Warm median |
+| --- | --- | --- |
+| `list_servers` | Lists joined servers and IDs, including those inside folders, without reading messages. | **16 ms** with folders open |
+| `list_channels` | Lists visible channels and collapsed categories for a `server_id`. Set `expand_categories: true` to open them. | **2.5 ms** on the selected server |
+| `read_channel` | Opens a text or announcement channel by `server_id` and `channel_id`. Returns visible messages oldest first. | **2.5 ms** without an image · **113 ms** with a visible photo |
+| `scroll_channel` | Moves the open channel about one screen. Pass both IDs and `direction`: `older` or `newer`. Views can overlap. | **42 ms** to move one screen |
+| `search_server` | Searches one `server_id` with a single-line `query`. Returns one page of hits with media labels, not images. | **1.04 s** for 25 hits |
+| `open_result` | Jumps to a `message_id` from the current search in that `server_id`. `radius` sets the number of loaded messages on each side: 0–10, default 3. | **2.83 s** to open a photo · **132 ms** to widen context on the same photo |
 
 **For recent posts**, start with `read_channel`. Discord may reopen at an older position. `can_scroll.newer` and `can_scroll.older` describe the loaded view. A `false` value means there's no more room to scroll that way, not that you've found the latest or earliest post.
 
@@ -140,9 +147,10 @@ A missing preview carries an `omitted` reason: `hidden` for concealed or obstruc
 
 ## Local tests
 
-After `npm ci`, run the following with the browser installed. Tests use temporary browser sessions and local fixtures, not your Discord login.
+The tests use temporary browser sessions and local fixtures, so you don't need a Discord login. Install Node.js 24 or later and a browser (Microsoft Edge on Windows or Google Chrome elsewhere), then run these commands from the repository root:
 
 ```sh
+npm ci
 npm run typecheck
 npm test
 ```
