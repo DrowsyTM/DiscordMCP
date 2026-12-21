@@ -1,7 +1,8 @@
-import { ChildProcess } from 'node:child_process';
+import { ChildProcess, execFile } from 'node:child_process';
 import { channel } from 'node:diagnostics_channel';
 import { mkdir, open } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
+import { promisify } from 'node:util';
 import { tryLock } from 'fs-native-extensions';
 import type { BrowserContext, Page } from 'patchright-core';
 
@@ -11,7 +12,7 @@ type BrowserLease = { context: BrowserContext; release: () => Promise<void> };
 
 // Chromium can forward a second launch to the existing window even when
 // Patchright reports a launch failure. Take the OS lock before spawning it.
-async function launch(root: string, headed: boolean, stopped: () => boolean): Promise<BrowserLease> {
+async function launch(root: string, headed: boolean, virtualDesktop: boolean, stopped: () => boolean): Promise<BrowserLease> {
   const profile = resolve(root, 'browser');
   await mkdir(root, { recursive: true });
   const lock = await open(join(root, 'browser.lock'), 'a+');
@@ -19,10 +20,13 @@ async function launch(root: string, headed: boolean, stopped: () => boolean): Pr
   // Observe only this profile's launch, not other processes in the host.
   const spawning = channel('tracing:child_process.spawn:end');
   let exited: Promise<void> | undefined;
+  let browserProcess: ChildProcess | undefined;
   function track(event: unknown) {
     if (!event || typeof event !== 'object' || !('process' in event)) return;
     const child = event.process;
     if (!(child instanceof ChildProcess) || !child.spawnargs.includes(`--user-data-dir=${profile}`)) return;
+    // The spawn trace can end before Node assigns the PID.
+    browserProcess = child;
     const { promise, resolve: done } = Promise.withResolvers<void>();
     child.once('close', () => done());
     exited = promise;
@@ -40,7 +44,7 @@ async function launch(root: string, headed: boolean, stopped: () => boolean): Pr
     if (stopped()) throw Error('Discord MCP is shutting down.');
     const executablePath = process.env.DISCORD_MCP_BROWSER_PATH;
     spawning.subscribe(track);
-    context = await chromium.launchPersistentContext(profile, {
+    const launched = await chromium.launchPersistentContext(profile, {
       ...(executablePath ? { executablePath } : { channel: process.platform === 'win32' ? 'msedge' : 'chrome' }),
       headless: !headed,
       reducedMotion: headed ? undefined : 'reduce',
@@ -48,15 +52,29 @@ async function launch(root: string, headed: boolean, stopped: () => boolean): Pr
       handleSIGTERM: false,
       handleSIGHUP: false,
     });
-    context.setDefaultTimeout(viewTimeout);
-    return { context, release };
+    try {
+      if (virtualDesktop) {
+        const browserPid = browserProcess?.pid;
+        if (!browserPid) throw Error('Cannot identify the MCP browser process for desktop placement.');
+        const shell = join(process.env.SystemRoot!, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+        await promisify(execFile)(shell, [
+          '-NoProfile', '-NonInteractive', '-File', join(import.meta.dirname, 'desktop.ps1'), String(browserPid),
+        ], { windowsHide: true, timeout: 15_000 });
+      }
+      launched.setDefaultTimeout(viewTimeout);
+      context = launched;
+      return { context, release };
+    } finally {
+      if (!context) await launched.close();
+    }
   } finally {
     spawning.unsubscribe(track);
     if (!context) await release();
   }
 }
 
-export function browserSession(root: string, { headed = false, idleMs = 15 * 60_000 } = {}) {
+export function browserSession(root: string, { headed = false, virtualDesktop = false, idleMs = 15 * 60_000 } = {}) {
+  if (virtualDesktop && process.platform !== 'win32') throw Error('--virtual-desktop requires Windows.');
   let current: BrowserLease | undefined;
   let opening: Promise<void> | undefined;
   let draining: Promise<void> | undefined;
@@ -74,7 +92,7 @@ export function browserSession(root: string, { headed = false, idleMs = 15 * 60_
   }
 
   async function start() {
-    current = await launch(root, headed, () => stopped);
+    current = await launch(root, headed || virtualDesktop, virtualDesktop, () => stopped);
     const { context } = current;
     context.once('close', () => {
       if (current?.context === context) retire();

@@ -11,7 +11,10 @@ if (cache.status === constants.compileCacheStatus.FAILED) console.error('Node co
 
 const login = process.argv.includes('--login');
 const profile = process.env.DISCORD_MCP_PROFILE || join(homedir(), '.discord-mcp');
-const browser = browserSession(profile, { headed: login || process.argv.includes('--headed') });
+const browser = browserSession(profile, {
+  headed: login || process.argv.includes('--headed'),
+  virtualDesktop: !login && process.argv.includes('--virtual-desktop'),
+});
 const { promise: stopped, resolve: stop } = Promise.withResolvers<void>();
 
 async function openDiscord(page: Page) {

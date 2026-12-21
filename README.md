@@ -89,7 +89,8 @@ Then name one of your servers and ask a more specific question:
 
 - **Expired login or profile in use:** Only one MCP process or login session can use a profile. Stop the running server before signing in again with `npm run login`, then reconnect.
 - **Blocked dialog:** Add `"--headed"` after the script path in `args` and restart. Review the prompt yourself between calls. The server dismisses recognized Nitro offers but leaves verification, purchases and other decisions to you.
-- **Animation settings:** Headless mode requests reduced motion to shorten the Jump highlight. This doesn't change your Discord settings. Login and `--headed` use the browser default.
+- **Windows virtual desktop:** In Windows PowerShell, run `Install-Module VirtualDesktop -RequiredVersion 1.5.11 -Scope CurrentUser` once. Add `"--virtual-desktop"` after the script path in `args` and reconnect. Each launch opens a visible browser and moves it to the second desktop, creating that desktop if needed. The window can appear briefly before moving. Use **Win+Tab** to reach it. The desktop remains after the browser closes. Login stays on your current desktop.
+- **Animation settings:** Headless mode requests reduced motion to shorten the Jump highlight. This doesn't change your Discord settings. Login, `--headed` and `--virtual-desktop` use the browser default.
 
 </details>
 
