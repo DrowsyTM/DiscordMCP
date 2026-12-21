@@ -9,10 +9,11 @@ import type { BrowserContext, Page } from 'patchright-core';
 export const viewTimeout = 8_000;
 
 type BrowserLease = { context: BrowserContext; release: () => Promise<void> };
+type LaunchOptions = { headed: boolean; virtualDesktop: boolean; viewport: { width: number; height: number } };
 
 // Chromium can forward a second launch to the existing window even when
 // Patchright reports a launch failure. Take the OS lock before spawning it.
-async function launch(root: string, headed: boolean, virtualDesktop: boolean, stopped: () => boolean): Promise<BrowserLease> {
+async function launch(root: string, { headed, virtualDesktop, viewport }: LaunchOptions, stopped: () => boolean): Promise<BrowserLease> {
   const profile = resolve(root, 'browser');
   await mkdir(root, { recursive: true });
   const lock = await open(join(root, 'browser.lock'), 'a+');
@@ -47,6 +48,7 @@ async function launch(root: string, headed: boolean, virtualDesktop: boolean, st
     const launched = await chromium.launchPersistentContext(profile, {
       ...(executablePath ? { executablePath } : { channel: process.platform === 'win32' ? 'msedge' : 'chrome' }),
       headless: !headed,
+      viewport,
       reducedMotion: headed ? undefined : 'reduce',
       handleSIGINT: false,
       handleSIGTERM: false,
@@ -75,6 +77,13 @@ async function launch(root: string, headed: boolean, virtualDesktop: boolean, st
 
 export function browserSession(root: string, { headed = false, virtualDesktop = false, idleMs = 15 * 60_000 } = {}) {
   if (virtualDesktop && process.platform !== 'win32') throw Error('--virtual-desktop requires Windows.');
+  const size = /^([1-9]\d*)x([1-9]\d*)$/.exec(process.env.DISCORD_MCP_VIEWPORT ?? '1920x1080');
+  if (!size) throw Error('DISCORD_MCP_VIEWPORT must be two positive integers like 1920x1080.');
+  const viewport = { width: Number(size[1]), height: Number(size[2]) };
+  // Chromium's device metrics override caps each dimension at 10,000,000 CSS pixels.
+  if (viewport.width > 10_000_000 || viewport.height > 10_000_000) {
+    throw Error('DISCORD_MCP_VIEWPORT dimensions cannot exceed 10,000,000 CSS pixels.');
+  }
   let current: BrowserLease | undefined;
   let opening: Promise<void> | undefined;
   let draining: Promise<void> | undefined;
@@ -92,7 +101,7 @@ export function browserSession(root: string, { headed = false, virtualDesktop = 
   }
 
   async function start() {
-    current = await launch(root, headed || virtualDesktop, virtualDesktop, () => stopped);
+    current = await launch(root, { headed: headed || virtualDesktop, virtualDesktop, viewport }, () => stopped);
     const { context } = current;
     context.once('close', () => {
       if (current?.context === context) retire();

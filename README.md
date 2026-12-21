@@ -73,6 +73,8 @@ Add `discord` to your client's MCP configuration. Replace the example path below
 }
 ```
 
+The browser shows **1920×1080 CSS pixels** by default. To change how much fits in a channel read, add `"env": { "DISCORD_MCP_VIEWPORT": "1280x720" }` alongside `args`. Use positive whole numbers separated by a lowercase `x`.
+
 Restart or reconnect the client. It should discover [six tools](#tools). The browser starts on the first call, so the first lookup can take a few seconds.
 
 ### 3. Try it
