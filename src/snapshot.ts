@@ -1,4 +1,4 @@
-import type { Page } from 'playwright-core';
+import type { Page } from 'patchright-core';
 import { unobstructed } from './dialogs.ts';
 import { timelineMedia } from './media.ts';
 import { readMessages, timeline } from './messages.ts';
@@ -32,7 +32,7 @@ function currentView({ guildTree, guild, sidebar, readable, category, timeline, 
   if (!('channel_id' in args)) {
     const items: HTMLElement[] = [];
     for (const item of panel.querySelectorAll<HTMLElement>(`${category}, a[href^="${prefix}"]`)) {
-      // Playwright also considers visible descendants of display:contents.
+      // Patchright also considers visible descendants of display:contents.
       if (getComputedStyle(item).display === 'contents') return null;
       if (visible(item)) items.push(item);
     }

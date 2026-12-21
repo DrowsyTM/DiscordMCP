@@ -1,7 +1,7 @@
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { constants, enableCompileCache } from 'node:module';
-import type { Page } from 'playwright-core';
+import type { Page } from 'patchright-core';
 import { browserSession } from './browser.ts';
 import { readWaitResult } from './page.ts';
 
@@ -21,7 +21,7 @@ async function openDiscord(page: Page) {
     if (!response?.ok()) throw new Error(`Discord Web unavailable (HTTP ${response?.status()}).`);
   }
 
-  // Playwright polls the predicate's truthiness, so don't return a Promise.
+  // Patchright polls the predicate's truthiness, so don't return a Promise.
   const state = await page.waitForFunction(interactive => {
     if (location.origin !== 'https://discord.com') return false;
     if (location.pathname === '/login') return !interactive && 'login';

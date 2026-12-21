@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { after, before, test, type TestContext } from 'node:test';
-import type { Browser, Page } from 'playwright-core';
+import type { Browser, Page } from 'patchright-core';
 import { listChannels, listServers, readServerSnapshot } from '../src/navigation.ts';
 import { launchBrowser } from '../test-support/browser.ts';
 import { cases, fc } from '../test-support/properties.ts';
@@ -46,6 +46,8 @@ async function abortCoveredClick(page: Page, server_id: string) {
 }
 
 const signal = new AbortController().signal;
+// Read and replace inline onclick handlers in the same world that owns them.
+const fixtureWorld = { isolatedContext: false };
 
 const home = `<div role="tree" data-list-id="guildsnav"><div data-dnd-name="Home">
   <div role="treeitem" data-list-item-id="guildsnav___home" aria-selected="true">Home</div>
@@ -67,7 +69,7 @@ test('a listed server opens only its folder; a moved server is selected by live 
   await page.setContent(rail('2', '1'));
   await page.locator('button').last().evaluate(button => {
     button.onclick = () => { button.ariaExpanded = String(button.ariaExpanded !== 'true'); };
-  });
+  }, undefined, fixtureWorld);
   await listChannels(page, { server_id: '2' }, signal);
   assert.equal(await page.locator('#channels a').getAttribute('href'), '/channels/2/10');
   assert.equal(await page.locator('[aria-expanded="true"]').getAttribute('aria-owns'), 'folder-items-0');
@@ -241,7 +243,7 @@ test('an unhinted hit in the first microtask leaves later folders untouched', as
   await page.locator('button').first().evaluate(button => {
     const toggle = button.onclick!;
     button.onclick = event => queueMicrotask(() => toggle.call(button, event));
-  });
+  }, undefined, fixtureWorld);
   await page.locator('button').last().evaluate(button => button.addEventListener('click', () => button.textContent = 'Touched'));
   await listChannels(page, { server_id: '1' }, signal);
   assert.equal(await page.locator('#channels a').getAttribute('href'), '/channels/1/10');
@@ -264,7 +266,7 @@ test('deferred folders open together; the hit can arrive before an unrelated fol
         });
       };
     };
-  });
+  }, undefined, fixtureWorld);
   await listChannels(page, { server_id: '1' }, signal);
   assert.equal(await page.locator('#channels a').getAttribute('href'), '/channels/1/10');
   assert.equal(await page.locator('[aria-expanded="true"]').getAttribute('aria-owns'), 'folder-items-0');
@@ -285,7 +287,7 @@ test('a stale hint survives a rail remount without toggling its pending expansio
         toggle.call(button, event);
       });
     };
-  });
+  }, undefined, fixtureWorld);
   await listChannels(page, { server_id: '2' }, signal);
   assert.equal(await page.locator('#channels a').getAttribute('href'), '/channels/2/10');
   assert.equal(await page.locator('[aria-expanded="true"]').getAttribute('aria-owns'), 'folder-items-0');
@@ -304,7 +306,7 @@ test('cancelling while folder contents are pending restores the rail without sel
   const controller = new AbortController();
   await page.locator('button').first().evaluate(button => {
     button.onclick = () => { button.ariaExpanded = String(button.ariaExpanded !== 'true'); };
-  });
+  }, undefined, fixtureWorld);
   const pending = listChannels(page, { server_id: '3' }, controller.signal);
   await page.locator('[aria-expanded="true"]').first().waitFor();
   controller.abort();

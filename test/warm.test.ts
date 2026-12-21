@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
-import type { Browser, Page } from 'playwright-core';
+import type { Browser, Page } from 'patchright-core';
 import sharp from 'sharp';
 import { readChannel } from '../src/messages.ts';
 import { withDialogs } from '../src/dialogs.ts';

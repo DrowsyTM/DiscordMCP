@@ -5,7 +5,7 @@ import type { ResizeOptions } from 'sharp';
 const maxEdge = 1280;
 const fit: ResizeOptions = { fit: 'inside', withoutEnlargement: true };
 
-// Playwright produces still PNGs. Read IHDR pixel dimensions, not the CSS clip.
+// Patchright produces still PNGs. Read IHDR pixel dimensions, not the CSS clip.
 const pngHeader = Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex');
 
 function fitsPng(frame: Buffer, maxBytes: number) {

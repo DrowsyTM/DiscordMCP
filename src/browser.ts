@@ -3,19 +3,19 @@ import { channel } from 'node:diagnostics_channel';
 import { mkdir, open } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { tryLock } from 'fs-native-extensions';
-import type { BrowserContext, Page } from 'playwright-core';
+import type { BrowserContext, Page } from 'patchright-core';
 
 export const viewTimeout = 8_000;
 
 type BrowserLease = { context: BrowserContext; release: () => Promise<void> };
 
 // Chromium can forward a second launch to the existing window even when
-// Playwright reports a launch failure. Take the OS lock before spawning it.
+// Patchright reports a launch failure. Take the OS lock before spawning it.
 async function launch(root: string, headed: boolean, stopped: () => boolean): Promise<BrowserLease> {
   const profile = resolve(root, 'browser');
   await mkdir(root, { recursive: true });
   const lock = await open(join(root, 'browser.lock'), 'a+');
-  // Playwright can reject startup before its timed-out child has exited.
+  // Patchright can reject startup before its timed-out child has exited.
   // Observe only this profile's launch, not other processes in the host.
   const spawning = channel('tracing:child_process.spawn:end');
   let exited: Promise<void> | undefined;
@@ -34,8 +34,8 @@ async function launch(root: string, headed: boolean, stopped: () => boolean): Pr
   let context: BrowserContext | undefined;
   try {
     if (!tryLock(lock.fd)) throw Error('Discord profile is already in use. Stop the other MCP or login session first.');
-    const { chromium } = await import('playwright-core').catch((cause: unknown) => {
-      throw Error('Cannot load Playwright. Run npm ci and reconnect the MCP.', { cause });
+    const { chromium } = await import('patchright-core').catch((cause: unknown) => {
+      throw Error('Cannot load Patchright. Run npm ci and reconnect the MCP.', { cause });
     });
     if (stopped()) throw Error('Discord MCP is shutting down.');
     const executablePath = process.env.DISCORD_MCP_BROWSER_PATH;

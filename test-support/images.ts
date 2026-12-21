@@ -1,5 +1,5 @@
 import type { TestContext } from 'node:test';
-import type { Page, PageScreenshotOptions } from 'playwright-core';
+import type { Page, PageScreenshotOptions } from 'patchright-core';
 import sharp from 'sharp';
 
 export function solid(background: string, width = 32, height = 24) {

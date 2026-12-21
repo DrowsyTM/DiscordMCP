@@ -1,6 +1,6 @@
 import { McpServer, z } from './sdk.js';
 import type { ImageContent } from '@modelcontextprotocol/sdk/types.js';
-import type { Page } from 'playwright-core';
+import type { Page } from 'patchright-core';
 import { withDialogs } from './dialogs.ts';
 import { listChannels, listServers, readServerSnapshot } from './navigation.ts';
 import { forgetJump, openResult, readChannel, readRememberedResult, scrollChannel, searchServer } from './messages.ts';

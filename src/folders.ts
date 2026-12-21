@@ -1,4 +1,4 @@
-import type { Locator, Page } from 'playwright-core';
+import type { Locator, Page } from 'patchright-core';
 import { unobstructed, visibleDialogs } from './dialogs.ts';
 import { pageFunction, readWaitResult } from './page.ts';
 
@@ -111,7 +111,7 @@ async function setExpanded(page: Page, groups: string[], expanded: boolean, sear
     retried = start;
     const toggle = page.locator(`${guildTree} ${folder}[aria-owns="${groups[start]}"]`);
     if (batch.blocked) {
-      // Let Playwright run the dialog handler without replaying a toggle.
+      // Let Patchright run the dialog handler without replaying a toggle.
       await toggle.click({ trial: true, signal });
       await page.locator(visibleDialogs).first().waitFor({ state: 'hidden', signal });
     } else {

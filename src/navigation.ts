@@ -1,4 +1,4 @@
-import type { Locator, Page } from 'playwright-core';
+import type { Locator, Page } from 'patchright-core';
 import { afterPaint } from './page.ts';
 import { discover, enumerateServers, expandedServers, guild, guildTree, type RailServer } from './folders.ts';
 import type { ListChannelsArgs } from './tools.ts';
@@ -44,7 +44,7 @@ export async function listChannels(page: Page, { server_id: serverId, expand_cat
   return nav.locator(`${category}:visible, ${links}:visible`).evaluateAll(readSidebar, { serverId, readable });
 }
 
-// Runs in the page. Stop at the first control that needs Playwright's
+// Runs in the page. Stop at the first control that needs Patchright's
 // actionability checks or a fresh lookup after a sidebar replacement.
 function expandVisible(items: HTMLElement[]) {
   let changed = false;

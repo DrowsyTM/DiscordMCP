@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { createServer as createHttpServer } from 'node:http';
 import { once } from 'node:events';
 import { after, before, test, type TestContext } from 'node:test';
-import type { Browser, Page, PageScreenshotOptions } from 'playwright-core';
+import type { Browser, Page, PageScreenshotOptions } from 'patchright-core';
 import sharp, { type OutputInfo, type Sharp } from 'sharp';
 import { z } from 'zod';
 import { launchBrowser } from '../test-support/browser.ts';

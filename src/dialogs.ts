@@ -1,8 +1,8 @@
-import type { Page } from 'playwright-core';
+import type { Page } from 'patchright-core';
 
 export const visibleDialogs = '[role="dialog"]:visible, [role="alertdialog"]:visible, dialog[open]:visible';
 
-// Runs inside snapshots. Delegate ambiguous views to Playwright, whose
+// Runs inside snapshots. Delegate ambiguous views to Patchright, whose
 // selectors also see dialogs in open shadow roots.
 export function unobstructed() {
   if (document.querySelector('[role="dialog"], [role="alertdialog"], dialog[open], form input[type="password"]')) return false;
@@ -54,7 +54,7 @@ export async function withDialogs<T>(page: Page, action: () => Promise<T>) {
   const inspect = () => dialogs.evaluateAll(inspectDialogs);
   await checkDialogs(page);
 
-  // Playwright rechecks the overlay before clicks, including one that was
+  // Patchright rechecks the overlay before clicks, including one that was
   // intercepted after the action started. Never replay a whole tool call.
   await page.addLocatorHandler(first, inspect);
   try {

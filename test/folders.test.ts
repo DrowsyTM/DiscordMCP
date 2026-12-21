@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
-import type { Browser, Page } from 'playwright-core';
+import type { Browser, Page } from 'patchright-core';
 import { launchBrowser } from '../test-support/browser.ts';
 import { discover, enumerateServers } from '../src/folders.ts';
 

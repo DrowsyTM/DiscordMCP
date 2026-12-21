@@ -4,7 +4,7 @@ import { checkDialogs, unobstructed } from './dialogs.ts';
 import { viewTimeout } from './browser.ts';
 import { moveTimeline, scrollDirections } from './step.ts';
 import { afterPaint, pageFunction, readWaitResult } from './page.ts';
-import type { Frame, JSHandle, Page } from 'playwright-core';
+import type { Frame, JSHandle, Page } from 'patchright-core';
 import type { ChannelArgs, OpenResultArgs, ScrollArgs, SearchArgs } from './tools.ts';
 
 export type ConversationOptions = { around?: string; radius?: number; repeat?: boolean };

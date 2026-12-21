@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
-import type { Browser, Page } from 'playwright-core';
+import type { Browser, Page } from 'patchright-core';
 import { launchBrowser } from '../test-support/browser.ts';
 import { withDialogs } from '../src/dialogs.ts';
 import { listChannels, selectChannel } from '../src/navigation.ts';
@@ -87,7 +87,7 @@ for (const step of ['server', 'channel', 'category'] as const) {
       channel.ariaLabel = 'general (text channel)';
       document.querySelector('nav')!.onclick = null;
       document.querySelector('[aria-label="First (category)"]')!.ariaExpanded = 'true';
-      // An offscreen category needs Playwright's scroll and actionability checks.
+      // An offscreen category needs Patchright's scroll and actionability checks.
       if (step === 'category') category.style.cssText = 'display:block;margin-top:120vh';
       const item = { server, channel, category }[step];
       item.addEventListener('pointerover', () => {
@@ -102,7 +102,7 @@ for (const step of ['server', 'channel', 'category'] as const) {
         if (step === 'channel') channel.ariaCurrent = 'page';
         if (step === 'category') category.ariaExpanded = 'true';
       };
-    }, step);
+    }, step, { isolatedContext: false });
     const navigate = (signal: AbortSignal) => step === 'channel'
       ? selectChannel(page, '1', '1', signal)
       : listChannels(page, { server_id: '1', expand_categories: step === 'category' }, signal);

@@ -1,6 +1,6 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import type { ImageContent } from '@modelcontextprotocol/sdk/types.js';
-import type { JSHandle, Locator, Page } from 'playwright-core';
+import type { JSHandle, Locator, Page } from 'patchright-core';
 import { encodePreview } from './encode.ts';
 import type { readView, ConversationOptions } from './messages.ts';
 
@@ -357,7 +357,7 @@ function validateClip(clip: Clip, check: Inspection) {
 }
 
 // CDP takes document coordinates, whereas the inspected clip is in viewport
-// CSS pixels. Leave all coordinate conversions and font waits to Playwright.
+// CSS pixels. Leave all coordinate conversions and font waits to Patchright.
 async function fastPng(page: Page, clip: Clip, deadline: number) {
   const aligned = () => page.evaluate(({ x, y, width, height }) => {
     const view = visualViewport;

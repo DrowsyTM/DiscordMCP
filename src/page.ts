@@ -1,8 +1,8 @@
-import type { JSHandle } from 'playwright-core';
+import type { JSHandle } from 'patchright-core';
 
 type PageCode = (...args: never[]) => unknown;
 
-// Playwright serializes the function, not its imports. Include only named local
+// Patchright serializes the function, not its imports. Include only named local
 // helpers here; selectors, user input and Discord data travel as call arguments.
 export function pageFunction<F extends PageCode>(entry: F, ...helpers: PageCode[]): F {
   return new Function(`"use strict";
@@ -19,7 +19,7 @@ export function afterPaint() {
   return promise;
 }
 
-// Playwright stops polling on a truthy predicate, including a Promise that
+// Patchright stops polling on a truthy predicate, including a Promise that
 // later resolves to null. Preserve that result and release the remote handle.
 export async function readWaitResult<T>(result: JSHandle<T>) {
   try {

@@ -1,4 +1,4 @@
-import { chromium } from 'playwright-core';
+import { chromium } from 'patchright-core';
 
 export function launchBrowser() {
   const executablePath = process.env.DISCORD_MCP_BROWSER_PATH;

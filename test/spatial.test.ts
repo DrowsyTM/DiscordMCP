@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { after, before, test, type TestContext } from 'node:test';
-import type { Browser, Page } from 'playwright-core';
+import type { Browser, Page } from 'patchright-core';
 import sharp from 'sharp';
 import { timelineMedia } from '../src/media.ts';
 import { openResult, readMessages } from '../src/messages.ts';
