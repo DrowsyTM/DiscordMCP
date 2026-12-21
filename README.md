@@ -1,8 +1,8 @@
 <p align="center">
   <img src="assets/logo.svg" width="88" height="88" alt="">
 </p>
-<h1 align="center">Discord MCP — Proof of Concept</h1>
-<p align="center">How an AI assistant can search Discord, read messages and inspect shared media through the web interface.</p>
+<h1 align="center">Discord MCP</h1>
+<p align="center">Search Discord, read messages and view shared media with your AI assistant.</p>
 <p align="center">
   <img src="https://img.shields.io/badge/Node.js-24%2B-559b70" alt="Node.js 24+">
   <img src="https://img.shields.io/badge/MCP-stdio-6967d6" alt="MCP over stdio">
@@ -16,21 +16,15 @@
 
 > [!WARNING]
 > **Discord can terminate your account for using this tool.** [Discord prohibits automating normal user accounts outside its OAuth2/bot API](https://support.discord.com/hc/en-us/articles/115002192352-Automated-User-Accounts-Self-Bots), even for read-only tasks.
->
-> The tools worked in live tests, but we don’t know whether Discord detected the activity or will take action against accounts that use them.
-
-This is a technical demonstration, not a recommendation for everyday use. Development and live testing are paused. Future maintenance is not guaranteed.
 
 <p align="center">
   <picture>
     <source media="(prefers-reduced-motion: reduce)" srcset="assets/demo-still.webp">
     <img src="assets/demo.webp" width="800" alt="You ask when and where the night ferry leaves. The agent calls list_servers to find Harbor Club, search_server to find the announcement, then open_result to read the attached timetable. It replies: Pier 4 at 21:30.">
   </picture>
-  <br>
-  <em>Real MCP calls replayed with fictional messages.</em>
 </p>
 
-Discord MCP uses your signed-in browser session rather than a bot account. All six tools share one tab and handle one request at a time.
+This proof of concept uses your signed-in Discord web session rather than a bot account. All six tools share one browser tab and handle one request at a time.
 
 ## Quick start
 
