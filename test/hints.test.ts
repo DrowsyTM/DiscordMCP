@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { after, before, test, type TestContext } from 'node:test';
 import type { Browser, Page } from 'patchright-core';
 import { listChannels, listServers, readServerSnapshot } from '../src/navigation.ts';
-import { launchBrowser } from '../test-support/browser.ts';
+import { launchBrowser, setFixtureTimeouts } from '../test-support/browser.ts';
 import { cases, fc } from '../test-support/properties.ts';
 
 let browser: Browser;
@@ -16,7 +16,7 @@ after(() => browser?.close());
 async function sidebar(t: TestContext) {
   const page = await browser.newPage();
   t.after(() => page.close());
-  page.setDefaultTimeout(2000);
+  setFixtureTimeouts(page, 2000);
   await page.setContent(rail('1', '2'));
   return page;
 }

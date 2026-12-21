@@ -4,7 +4,7 @@ import type { Browser, Page } from 'patchright-core';
 import sharp from 'sharp';
 import { readChannel } from '../src/messages.ts';
 import { withDialogs } from '../src/dialogs.ts';
-import { launchBrowser } from '../test-support/browser.ts';
+import { launchBrowser, setFixtureTimeouts } from '../test-support/browser.ts';
 import { openChannel, solid } from '../test-support/images.ts';
 import { fc, cases } from '../test-support/properties.ts';
 import { testClient } from '../test-support/tools.ts';
@@ -32,7 +32,7 @@ let page: Page;
 before(async () => {
   browser = await launchBrowser();
   page = await browser.newPage();
-  page.setDefaultTimeout(1800);
+  setFixtureTimeouts(page, 1800);
   await openChannel(page, await solid('red', 32, 32));
   await connect();
 });

@@ -3,7 +3,7 @@ import { after, before, test } from 'node:test';
 import type { Browser, Page } from 'patchright-core';
 import { z } from 'zod';
 import { openResult } from '../src/messages.ts';
-import { launchBrowser } from '../test-support/browser.ts';
+import { launchBrowser, setFixtureTimeouts } from '../test-support/browser.ts';
 import { solid } from '../test-support/images.ts';
 import { fc, cases } from '../test-support/properties.ts';
 import { testClient } from '../test-support/tools.ts';
@@ -29,7 +29,7 @@ const { client, connect, callTool } = testClient('dialog-test', run => run(page)
 before(async () => {
   browser = await launchBrowser();
   page = await browser.newPage();
-  page.setDefaultTimeout(1800);
+  setFixtureTimeouts(page, 1800);
   // Local HTML only. No Discord session or network access.
   await page.route('**/*', route => route.fulfill({ contentType: 'text/html', body: sidebar }));
   await page.goto('https://discord.com/channels/@me');

@@ -36,23 +36,27 @@ test('widening a settled jump rereads edited text and waits for fresh media with
   await show(`<div id="message-accessories-1"><div class="imageWrapper_test">
     <img width="32" height="32" src="https://media.discordapp.net/attachments/222/1/photo.png"></div></div>`);
   const first = await open();
-  assert.equal(first.images.length, 1);
-  await page.evaluate(() => {
-    document.querySelector('#message-content-1')!.textContent = 'Edited';
+  assert.equal(first.images.length, 1, JSON.stringify(first.messages));
+  await page.evaluate(async () => {
     const image = document.querySelector('img')!;
-    const source = image.src;
+    // Decode the replacement before starting the timed transition. Routing
+    // a second request through Node must not determine when the tile appears.
+    const replacement = image.cloneNode() as HTMLImageElement;
+    replacement.style.filter = 'invert(1)';
+    await replacement.decode();
+    document.querySelector('#message-content-1')!.textContent = 'Edited';
     image.removeAttribute('src');
     const flash = document.createElement('div');
     flash.className = 'flashOverlay_test';
     flash.style.cssText = 'position:fixed;inset:0;background:black';
     document.querySelector('ol')!.append(flash);
-    // Model Discord's asynchronous paint and later attachment load in Edge.
+    // Edge must paint between these changes while Node polls the real page.
     setTimeout(() => flash.remove(), 120);
-    setTimeout(() => { image.style.filter = 'invert(1)'; image.src = source; }, 240);
+    setTimeout(() => image.replaceWith(replacement), 240);
   });
   const wide = await open(1);
   assert.deepEqual(wide.messages.map(m => m.content), ['Edited', 'Next']);
-  assert.equal(wide.images.length, 1);
+  assert.equal(wide.images.length, 1, JSON.stringify(wide.messages));
   assert.notEqual(wide.images[0].data, first.images[0].data);
   assert.equal(await page.title(), '1');
 });

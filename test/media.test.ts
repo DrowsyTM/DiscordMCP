@@ -5,7 +5,7 @@ import { after, before, test, type TestContext } from 'node:test';
 import type { Browser, Page, PageScreenshotOptions } from 'patchright-core';
 import sharp, { type OutputInfo, type Sharp } from 'sharp';
 import { z } from 'zod';
-import { launchBrowser } from '../test-support/browser.ts';
+import { launchBrowser, setFixtureTimeouts } from '../test-support/browser.ts';
 import { duringCapture, solid } from '../test-support/images.ts';
 import { fc, cases } from '../test-support/properties.ts';
 import { testClient } from '../test-support/tools.ts';
@@ -36,7 +36,7 @@ const movie = Buffer.from('GkXfo59ChoEBQveBAULygQRC84EIQoKEd2VibUKHgQJChYECGFOAZ
 before(async () => {
   browser = await launchBrowser();
   page = await browser.newPage({ viewport: { width: 1600, height: 720 } });
-  page.setDefaultTimeout(2500);
+  setFixtureTimeouts(page, 2500);
   const frames = Buffer.concat(Array.from({ length: 12 }, (_, i) => Buffer.alloc(16 * 16 * 3, 20 * i)));
   const gif = await sharp(frames, { raw: { width: 16, height: 192, pageHeight: 16, channels: 3 } })
     .gif({ delay: 100, loop: 0 }).toBuffer();
@@ -106,7 +106,7 @@ async function read(count: number) {
   const first = content[0];
   assert.equal(first.type, 'text');
   assert.equal(isError, undefined, first.text);
-  assert.equal(content.length, count + 1);
+  assert.equal(content.length, count + 1, first.text);
   assert.doesNotMatch(first.text, /sig=private|media\.discordapp\.net/);
   const { messages } = conversation.parse(JSON.parse(first.text));
   const images = new Map<number, { data: Buffer; info: OutputInfo }>();

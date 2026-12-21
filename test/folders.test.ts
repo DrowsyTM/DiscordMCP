@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
 import type { Browser, Page } from 'patchright-core';
-import { launchBrowser } from '../test-support/browser.ts';
+import { launchBrowser, setFixtureTimeouts } from '../test-support/browser.ts';
 import { discover, enumerateServers } from '../src/folders.ts';
 
 let browser: Browser;
@@ -10,7 +10,7 @@ let page: Page;
 before(async () => {
   browser = await launchBrowser();
   page = await browser.newPage();
-  page.setDefaultTimeout(1800);
+  setFixtureTimeouts(page, 1800);
 });
 
 after(() => browser?.close());
