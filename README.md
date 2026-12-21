@@ -24,7 +24,9 @@
   </picture>
 </p>
 
-This proof of concept uses your signed-in Discord web session rather than a bot account. All six tools share one browser tab and handle one request at a time.
+Discord MCP is a proof of concept designed for personal, on-demand lookups in servers you've joined. It uses your signed-in Discord web session rather than a bot account.
+
+It is not intended for bulk data collection, continuous monitoring or circumventing Discord's automation restrictions.
 
 ## Quick start
 
