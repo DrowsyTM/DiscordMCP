@@ -1,6 +1,3 @@
-<p align="center">
-  <img src="assets/logo.svg" width="88" height="88" alt="">
-</p>
 <h1 align="center">Discord MCP</h1>
 <p align="center">Search Discord, read messages and view shared media with your AI assistant.</p>
 <p align="center">
